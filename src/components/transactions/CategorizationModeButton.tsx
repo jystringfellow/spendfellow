@@ -1,6 +1,6 @@
 'use client';
 
-import { KeyboardEvent, useEffect, useState } from 'react';
+import { KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Alert,
@@ -335,6 +335,7 @@ export default function CategorizationModeButton({
   const [draft, setDraft] = useState<Draft>(() => createDraft(initialTransaction));
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const categoryInputRef = useRef<HTMLInputElement | null>(null);
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
   const dirty = JSON.stringify(draft) !== JSON.stringify(createDraft(currentTransaction));
 
@@ -401,6 +402,17 @@ export default function CategorizationModeButton({
   useEffect(() => {
     setBudgetGroupOptions(budgetGroups);
   }, [budgetGroups]);
+
+  useEffect(() => {
+    if (!isOpen || isSaving || !currentTransaction || draft.isSplit) {
+      return;
+    }
+
+    const frameId = window.requestAnimationFrame(() => {
+      categoryInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [isOpen, isSaving, currentTransaction, draft.isSplit]);
 
   function openDialog() {
     const nextSessionTransactions = [...transactions];
@@ -955,9 +967,39 @@ export default function CategorizationModeButton({
                       categories={categories}
                       label="Transaction category"
                       autoFocus
+                      inputRef={categoryInputRef}
                       value={draft.categoryId}
                       onChange={(categoryId) => setDraft((current) => ({ ...current, categoryId }))}
+                      onEnterWhenClosed={() => {
+                        if (draft.categoryId) {
+                          void saveAndNext(!initialTransaction);
+                        }
+                      }}
                       emptyLabel="Choose category"
+                    />
+
+                    <TagAutocomplete
+                      tags={tagOptions}
+                      selectedTagIds={draft.tagIds}
+                      newTagNames={draft.tagNames}
+                      onChange={({ tagIds, tagNames }) =>
+                        setDraft((current) => ({
+                          ...current,
+                          tagIds,
+                          tagNames,
+                        }))
+                      }
+                    />
+
+                    <TextField
+                      size="small"
+                      fullWidth
+                      multiline
+                      minRows={3}
+                      label="Notes"
+                      value={draft.notes}
+                      onChange={(event) => setDraft((current) => ({ ...current, notes: event.target.value }))}
+                      placeholder="Note"
                     />
 
                     <Box>
@@ -1005,30 +1047,6 @@ export default function CategorizationModeButton({
                         inputProps={{ maxLength: 80 }}
                       />
                     ) : null}
-
-                    <TagAutocomplete
-                      tags={tagOptions}
-                      selectedTagIds={draft.tagIds}
-                      newTagNames={draft.tagNames}
-                      onChange={({ tagIds, tagNames }) =>
-                        setDraft((current) => ({
-                          ...current,
-                          tagIds,
-                          tagNames,
-                        }))
-                      }
-                    />
-
-                    <TextField
-                      size="small"
-                      fullWidth
-                      multiline
-                      minRows={3}
-                      label="Notes"
-                      value={draft.notes}
-                      onChange={(event) => setDraft((current) => ({ ...current, notes: event.target.value }))}
-                      placeholder="Note"
-                    />
 
                     <Button variant="outlined" onClick={() => setDraft((current) => startSplitDraft(current, currentTransaction.amount_cents))}>
                       Split transaction
@@ -1192,7 +1210,12 @@ export default function CategorizationModeButton({
             <Alert severity="success">No uncategorized transactions left.</Alert>
           )}
         </DialogContent>
-        <DialogActions>
+        <DialogActions sx={{ flexWrap: 'wrap', gap: 1 }}>
+          {!initialTransaction && currentTransaction && !draft.isSplit ? (
+            <Typography variant="caption" color="text.secondary" sx={{ mr: 'auto', pl: 1 }}>
+              Type to search · Enter or Tab to pick · Enter again (or ⌘↵) to save
+            </Typography>
+          ) : null}
           <Button onClick={closeDialog} disabled={isSaving}>{initialTransaction ? 'Cancel' : 'Close'}</Button>
           {!initialTransaction ? <>
           <Button

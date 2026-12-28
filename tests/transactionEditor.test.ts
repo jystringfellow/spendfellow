@@ -236,6 +236,51 @@ test('bulk edit can exclude multiple transactions from budgets', async () => {
   assert.deepEqual(requests[0].body.budget_exclusion, { reason: 'internal_transfer' });
 });
 
+test('categorization allows typing immediately, Enter to select, Enter again to save, and re-focuses category on next item', async () => {
+  const CategorizationModeButton = (await import('../src/components/transactions/CategorizationModeButton')).default;
+  testing.render(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(
+        ThemeProvider,
+        { theme: createAppTheme('dark') },
+        createElement(CategorizationModeButton, {
+          transactions: [
+            transaction('First', { category_id: null }),
+            transaction('Second', { category_id: null }),
+          ],
+          categories,
+          tags: [],
+          budgetGroups: [],
+        })
+      )
+    )
+  );
+  const user = userEvent.setup();
+  await user.click(testing.screen.getByRole('button', { name: 'Categorize uncategorized (2)' }));
+  const firstInput = testing.screen.getByRole('combobox', { name: 'Transaction category' }) as HTMLInputElement;
+  assert.equal(firstInput.value, '');
+  assert.equal(firstInput.placeholder, 'Choose category');
+
+  await user.type(firstInput, 'Rent');
+  await testing.waitFor(() => assert.ok(testing.screen.getByRole('option', { name: 'Rent' })));
+  await user.keyboard('{Enter}');
+  assert.equal(firstInput.value, 'Rent');
+  assert.equal(requests.length, 0);
+
+  await user.keyboard('{Enter}');
+  await testing.waitFor(() => assert.equal(requests[0]?.url, '/api/transactions/First'));
+  assert.equal(requests[0]?.body.category_id, 'rent');
+  assert.ok(testing.screen.getByText('Second', { exact: true }));
+
+  await testing.waitFor(() => {
+    const nextInput = testing.screen.getByRole('combobox', { name: 'Transaction category' }) as HTMLInputElement;
+    assert.equal(nextInput.value, '');
+    assert.equal(document.activeElement, nextInput);
+  });
+});
+
 test('single-row editor puts exclusion front and center with inferred reason and keeps bank-transfer linking optional', async () => {
   const { user } = renderTable([
     transaction('Deposit', {

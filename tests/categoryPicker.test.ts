@@ -24,12 +24,24 @@ before(async () => {
 
 afterEach(() => testing.cleanup());
 
-function mount({ initial = 'groceries', disabled = false, mode = 'dark' as 'dark' | 'light' } = {}) {
+function mount({
+  initial = 'groceries',
+  disabled = false,
+  mode = 'dark' as 'dark' | 'light',
+  emptyLabel,
+  onEnterWhenClosed,
+}: {
+  initial?: string;
+  disabled?: boolean;
+  mode?: 'dark' | 'light';
+  emptyLabel?: string;
+  onEnterWhenClosed?: () => void;
+} = {}) {
   const changes: string[] = [];
   function Example() {
     const [value, setValue] = useState(initial);
     return createElement(ThemeProvider, { theme: createAppTheme(mode) },
-      createElement(CategoryPicker, { categories, label: 'Review category', value, disabled,
+      createElement(CategoryPicker, { categories, label: 'Review category', value, disabled, emptyLabel, onEnterWhenClosed,
         onChange: (next) => { changes.push(next); setValue(next); } }));
   }
   testing.render(createElement(Example));
@@ -60,13 +72,46 @@ test('Escape restores the selected label and focus without changing the draft', 
   assert.deepEqual(changes, []);
 });
 
+test('empty category starts blank with placeholder so typing searches immediately', async () => {
+  const { changes, user, input } = mount({ initial: '', emptyLabel: 'Choose category' });
+  assert.equal(input.value, '');
+  assert.equal(input.placeholder, 'Choose category');
+  await user.type(input, 'Rent');
+  await testing.waitFor(() => assert.ok(testing.screen.getByRole('option', { name: 'Rent' })));
+  await user.keyboard('{Enter}');
+  assert.deepEqual(changes, ['rent']);
+  assert.equal(input.value, 'Rent');
+});
+
+test('Tab commits the highlighted search match and Enter when closed fires onEnterWhenClosed', async () => {
+  let enterCount = 0;
+  const { changes, user, input } = mount({
+    initial: '',
+    emptyLabel: 'Choose category',
+    onEnterWhenClosed: () => {
+      enterCount += 1;
+    },
+  });
+  await user.type(input, 'trv');
+  await testing.waitFor(() => assert.ok(testing.screen.getByRole('option', { name: 'Travel' })));
+  await user.keyboard('{Tab}');
+  assert.deepEqual(changes, ['travel']);
+  assert.equal(input.value, 'Travel');
+  assert.equal(enterCount, 0);
+
+  input.focus();
+  await user.keyboard('{Enter}');
+  assert.equal(enterCount, 1);
+});
+
 test('Uncategorized preserves the empty category ID used by transaction saves', async () => {
   const { changes, user, input } = mount({ mode: 'light' });
   await user.clear(input);
   await user.type(input, 'Uncategorized');
   await user.keyboard('{Enter}');
   assert.deepEqual(changes, ['']);
-  assert.equal(input.value, 'Uncategorized');
+  assert.equal(input.value, '');
+  assert.equal(input.placeholder, 'Uncategorized');
 });
 
 test('disabled bulk controls cannot be edited', async () => {
