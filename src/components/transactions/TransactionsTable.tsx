@@ -30,6 +30,7 @@ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import Snackbar from '@mui/material/Snackbar';
 import CategorizationModeButton from './CategorizationModeButton';
 import { formatCurrency } from '@/lib/money';
+import type { CategorySuggestionSummary } from '@/lib/categorySuggestions';
 import {
   getBudgetExclusionReasonShortLabel,
   TRANSACTION_BUDGET_EXCLUSION_REASONS,
@@ -61,6 +62,7 @@ export interface EditableTransactionRow extends Transaction {
     source: 'plaid' | 'manual';
   } | null;
   amazon_match?: AmazonTransactionMatch | null;
+  category_suggestion?: CategorySuggestionSummary | null;
   transaction_tag_ids: string[];
   transaction_split_count: number;
   credit_card_payment_link?: CreditCardPaymentLinkSummary | null;

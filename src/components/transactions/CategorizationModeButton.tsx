@@ -75,10 +75,15 @@ interface SplitDraft {
 }
 
 function createDraft(transaction: EditableTransactionRow | undefined): Draft {
+  const suggestedCategoryId =
+    !transaction?.category_id && !transaction?.transaction_splits?.length
+      ? transaction?.category_suggestion?.autoFillCategoryId ?? ''
+      : '';
+  const initialCategoryId = transaction?.category_id ?? suggestedCategoryId;
   const firstSplit = transaction
     ? {
         amount: formatCurrency(transaction.amount_cents).replace('$', ''),
-        categoryId: transaction.category_id ?? '',
+        categoryId: initialCategoryId,
         notes: transaction.notes ?? '',
         tagIds: transaction.transaction_tag_ids ?? [],
         tagNames: [],
@@ -88,7 +93,7 @@ function createDraft(transaction: EditableTransactionRow | undefined): Draft {
   return {
     budgetGroupId: transaction?.budget_group?.id ?? '',
     budgetGroupName: '',
-    categoryId: transaction?.category_id ?? '',
+    categoryId: initialCategoryId,
     notes: transaction?.notes ?? '',
     tagIds: transaction?.transaction_tag_ids ?? [],
     tagNames: [],
@@ -963,20 +968,78 @@ export default function CategorizationModeButton({
               <Stack spacing={2}>
                 {!draft.isSplit ? (
                   <>
-                    <CategoryPicker
-                      categories={categories}
-                      label="Transaction category"
-                      autoFocus
-                      inputRef={categoryInputRef}
-                      value={draft.categoryId}
-                      onChange={(categoryId) => setDraft((current) => ({ ...current, categoryId }))}
-                      onEnterWhenClosed={() => {
-                        if (draft.categoryId) {
-                          void saveAndNext(!initialTransaction);
-                        }
-                      }}
-                      emptyLabel="Choose category"
-                    />
+                    <Box>
+                      <CategoryPicker
+                        categories={categories}
+                        label="Transaction category"
+                        autoFocus
+                        inputRef={categoryInputRef}
+                        value={draft.categoryId}
+                        onChange={(categoryId) => setDraft((current) => ({ ...current, categoryId }))}
+                        onEnterWhenClosed={() => {
+                          if (draft.categoryId) {
+                            void saveAndNext(!initialTransaction);
+                          }
+                        }}
+                        emptyLabel="Choose category"
+                      />
+                      {currentTransaction.category_suggestion ? (
+                        currentTransaction.category_suggestion.autoFillCategoryId &&
+                        draft.categoryId ===
+                          currentTransaction.category_suggestion.autoFillCategoryId ? (
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{ display: 'block', mt: 0.75 }}
+                          >
+                            Suggested from {currentTransaction.category_suggestion.totalMatches} past{' '}
+                            {currentTransaction.category_suggestion.totalMatches === 1
+                              ? 'transaction'
+                              : 'transactions'}{' '}
+                            · Press Enter to confirm or type to change
+                          </Typography>
+                        ) : currentTransaction.category_suggestion.candidates.length > 0 ? (
+                          <Stack
+                            direction="row"
+                            spacing={0.75}
+                            alignItems="center"
+                            flexWrap="wrap"
+                            useFlexGap
+                            sx={{ mt: 1 }}
+                          >
+                            <Typography variant="caption" color="text.secondary">
+                              Suggested:
+                            </Typography>
+                            {currentTransaction.category_suggestion.candidates.map((candidate) => {
+                              const categoryName = categories.find(
+                                (category) => category.id === candidate.categoryId
+                              )?.name;
+                              if (!categoryName) {
+                                return null;
+                              }
+                              const isSelected = draft.categoryId === candidate.categoryId;
+                              return (
+                                <Chip
+                                  key={candidate.categoryId}
+                                  size="small"
+                                  clickable
+                                  color={isSelected ? 'primary' : 'default'}
+                                  variant={isSelected ? 'filled' : 'outlined'}
+                                  label={`${categoryName} · ${candidate.count}×`}
+                                  onClick={() => {
+                                    setDraft((current) => ({
+                                      ...current,
+                                      categoryId: candidate.categoryId,
+                                    }));
+                                    categoryInputRef.current?.focus();
+                                  }}
+                                />
+                              );
+                            })}
+                          </Stack>
+                        ) : null
+                      ) : null}
+                    </Box>
 
                     <TagAutocomplete
                       tags={tagOptions}
