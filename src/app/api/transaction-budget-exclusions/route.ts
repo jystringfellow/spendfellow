@@ -1,18 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentHousehold } from '@/lib/households';
-import { isCreditCardPaymentTransaction } from '@/lib/transactionLedger';
+import { isBudgetExclusionReason } from '@/lib/transactionLedger';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
 import { createServiceSupabaseClient } from '@/lib/supabaseService';
+import type { TransactionBudgetExclusionReason } from '@/types/database';
 
 interface CreateExclusionPayload {
   transaction_id?: string;
-  reason?: 'credit_card_payment';
+  reason?: TransactionBudgetExclusionReason;
 }
 
 export async function POST(request: NextRequest) {
   const payload = (await request.json().catch(() => ({}))) as CreateExclusionPayload;
-  if (!payload.transaction_id || payload.reason !== 'credit_card_payment') {
-    return NextResponse.json({ error: 'Choose a transaction and exclusion reason.' }, { status: 400 });
+  if (!payload.transaction_id || !isBudgetExclusionReason(payload.reason)) {
+    return NextResponse.json({ error: 'Choose a transaction and valid exclusion reason.' }, { status: 400 });
   }
 
   const supabase = await createServerSupabaseClient();
@@ -23,57 +24,58 @@ export async function POST(request: NextRequest) {
   const household = user && !userError ? await getCurrentHousehold(supabase) : null;
 
   if (!user) {
-    return NextResponse.json({ error: 'You must be signed in to mark payments.' }, { status: 401 });
+    return NextResponse.json({ error: 'You must be signed in to exclude transactions.' }, { status: 401 });
   }
   if (!household) {
-    return NextResponse.json({ error: 'Create a household before marking payments.' }, { status: 400 });
+    return NextResponse.json({ error: 'Create a household before excluding transactions.' }, { status: 400 });
   }
 
   const serviceSupabase = createServiceSupabaseClient();
-  const [{ data: transaction, error: transactionError }, { data: existingLinks, error: linksError }] =
-    await Promise.all([
-      serviceSupabase
-        .from('transactions')
-        .select('id, amount_cents, pending, accounts(type)')
-        .eq('id', payload.transaction_id)
-        .eq('household_id', household.id)
-        .maybeSingle(),
-      serviceSupabase
-        .from('credit_card_payment_links')
-        .select('id')
-        .eq('household_id', household.id)
-        .or(
-          `checking_transaction_id.eq.${payload.transaction_id},credit_transaction_id.eq.${payload.transaction_id}`
-        )
-        .limit(1),
-    ]);
+  const [
+    { data: transaction, error: transactionError },
+    { data: existingCcLinks, error: ccLinksError },
+    { data: existingTransferLinks, error: transferLinksError },
+  ] = await Promise.all([
+    serviceSupabase
+      .from('transactions')
+      .select('id, pending')
+      .eq('id', payload.transaction_id)
+      .eq('household_id', household.id)
+      .maybeSingle(),
+    serviceSupabase
+      .from('credit_card_payment_links')
+      .select('id')
+      .eq('household_id', household.id)
+      .or(
+        `checking_transaction_id.eq.${payload.transaction_id},credit_transaction_id.eq.${payload.transaction_id}`
+      )
+      .limit(1),
+    serviceSupabase
+      .from('internal_transfer_links')
+      .select('id')
+      .eq('household_id', household.id)
+      .or(
+        `source_transaction_id.eq.${payload.transaction_id},destination_transaction_id.eq.${payload.transaction_id}`
+      )
+      .limit(1),
+  ]);
 
-  const lookupError = transactionError ?? linksError;
+  const lookupError = transactionError ?? ccLinksError ?? transferLinksError;
   if (lookupError) {
     return NextResponse.json({ error: lookupError.message }, { status: 500 });
   }
   if (!transaction) {
     return NextResponse.json({ error: 'Transaction not found.' }, { status: 404 });
   }
-  if ((existingLinks ?? []).length > 0) {
-    return NextResponse.json({ error: 'This transaction is already part of a linked payment.' }, { status: 409 });
-  }
-
-  const row = transaction as unknown as {
-    id: string;
-    amount_cents: number;
-    pending: boolean;
-    accounts: { type: string } | null;
-  };
-  if (
-    row.pending ||
-    !isCreditCardPaymentTransaction({
-      amountCents: row.amount_cents,
-      accountType: row.accounts?.type ?? '',
-    })
-  ) {
+  if ((existingCcLinks ?? []).length > 0 || (existingTransferLinks ?? []).length > 0) {
     return NextResponse.json(
-      { error: 'Only posted checking debits or credit-card credits can be marked as CC payments.' },
+      { error: 'This transaction is already part of a linked payment or transfer.' },
+      { status: 409 }
+    );
+  }
+  if (transaction.pending) {
+    return NextResponse.json(
+      { error: 'Only posted transactions can be excluded from the budget.' },
       { status: 400 }
     );
   }
@@ -82,9 +84,9 @@ export async function POST(request: NextRequest) {
     .from('transaction_budget_exclusions')
     .upsert(
       {
-        transaction_id: row.id,
+        transaction_id: transaction.id,
         household_id: household.id,
-        reason: 'credit_card_payment',
+        reason: payload.reason,
         created_by: user.id,
       },
       { onConflict: 'transaction_id' }

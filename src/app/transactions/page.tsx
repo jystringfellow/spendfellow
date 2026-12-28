@@ -157,8 +157,8 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
 
   let transactionsQuery = household
     ? supabase
-        .from('transactions')
-        .select('*, accounts(name, type, source)', { count: 'exact' })
+        .from('transactions_with_budget_status')
+        .select('*', { count: 'exact' })
         .eq('household_id', household.id)
     : null;
 
@@ -169,7 +169,12 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     transactionsQuery = transactionsQuery.eq('account_id', selectedAccountId);
   }
   if (transactionsQuery && selectedCategoryId === 'uncategorized') {
-    transactionsQuery = transactionsQuery.is('category_id', null);
+    transactionsQuery = transactionsQuery
+      .is('category_id', null)
+      .eq('has_splits', false)
+      .eq('is_budget_excluded', false);
+  } else if (transactionsQuery && selectedCategoryId === 'excluded') {
+    transactionsQuery = transactionsQuery.eq('is_budget_excluded', true);
   } else if (transactionsQuery && selectedCategoryId) {
     transactionsQuery = transactionsQuery.eq('category_id', selectedCategoryId);
   }
@@ -198,10 +203,12 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     ? await Promise.all([
         pagedTransactionsQuery ?? Promise.resolve({ data: [], count: 0 }),
         supabase
-          .from('transactions')
-          .select('*, accounts(name, type, source)')
+          .from('transactions_with_budget_status')
+          .select('*')
           .eq('household_id', household.id)
           .is('category_id', null)
+          .eq('has_splits', false)
+          .eq('is_budget_excluded', false)
           .order('date', { ascending: true }),
         supabase
           .from('categories')
@@ -265,8 +272,22 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       (splitCountByTransactionId.get(transactionSplit.transaction_id) ?? 0) + 1
     );
   });
+  const mapViewRowToAccount = (row: {
+    account_name?: string | null;
+    account_type?: string | null;
+    account_source?: 'plaid' | 'manual' | null;
+  }) =>
+    row.account_name
+      ? {
+          name: row.account_name,
+          type: row.account_type ?? '',
+          source: row.account_source ?? ('plaid' as const),
+        }
+      : null;
+
   const transactions = (transactionRows ?? []).map((transaction) => ({
     ...transaction,
+    accounts: mapViewRowToAccount(transaction),
     transaction_tag_ids: tagIdsByTransactionId.get(transaction.id) ?? [],
     transaction_split_count: splitCountByTransactionId.get(transaction.id) ?? 0,
     transaction_splits: splitsByTransactionId.get(transaction.id) ?? [],
@@ -275,6 +296,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
   const uncategorizedTransactions = (uncategorizedRows ?? [])
     .map((transaction) => ({
       ...transaction,
+      accounts: mapViewRowToAccount(transaction),
       transaction_tag_ids: tagIdsByTransactionId.get(transaction.id) ?? [],
       transaction_split_count: splitCountByTransactionId.get(transaction.id) ?? 0,
       fun_money_allocations: [],
@@ -328,7 +350,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       allocation,
     ]);
   });
-  const [{ data: paymentLinkRows }, { data: budgetExclusionRows }] =
+  const [{ data: paymentLinkRows }, { data: transferLinkRows }, { data: budgetExclusionRows }] =
     household && loadedTransactionIds.length > 0
       ? await Promise.all([
           supabase
@@ -339,19 +361,37 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
               `checking_transaction_id.in.(${loadedTransactionIds.join(',')}),credit_transaction_id.in.(${loadedTransactionIds.join(',')})`
             ),
           supabase
+            .from('internal_transfer_links')
+            .select('id, source_transaction_id, destination_transaction_id')
+            .eq('household_id', household.id)
+            .or(
+              `source_transaction_id.in.(${loadedTransactionIds.join(',')}),destination_transaction_id.in.(${loadedTransactionIds.join(',')})`
+            ),
+          supabase
             .from('transaction_budget_exclusions')
             .select('transaction_id, household_id, reason, created_by, created_at')
             .eq('household_id', household.id)
             .in('transaction_id', loadedTransactionIds),
         ])
-      : [{ data: [] }, { data: [] }];
+      : [{ data: [] }, { data: [] }, { data: [] }];
   const paymentLinks = (paymentLinkRows ?? []) as Array<{
     id: string;
     checking_transaction_id: string;
     credit_transaction_id: string;
   }>;
+  const transferLinks = (transferLinkRows ?? []) as Array<{
+    id: string;
+    source_transaction_id: string;
+    destination_transaction_id: string;
+  }>;
   const linkedTransactionIds = Array.from(
-    new Set(paymentLinks.flatMap((link) => [link.checking_transaction_id, link.credit_transaction_id]))
+    new Set([
+      ...paymentLinks.flatMap((link) => [link.checking_transaction_id, link.credit_transaction_id]),
+      ...transferLinks.flatMap((link) => [
+        link.source_transaction_id,
+        link.destination_transaction_id,
+      ]),
+    ])
   );
   const { data: linkedTransactionRows } =
     household && linkedTransactionIds.length > 0
@@ -372,6 +412,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     }>).map((transaction) => [transaction.id, transaction])
   );
   const paymentLinkByTransactionId = new Map<string, CreditCardPaymentLinkSummary>();
+  const transferLinkByTransactionId = new Map<string, CreditCardPaymentLinkSummary>();
   const budgetExclusionByTransactionId = new Map(
     ((budgetExclusionRows ?? []) as TransactionBudgetExclusion[]).map((exclusion) => [
       exclusion.transaction_id,
@@ -400,10 +441,33 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       },
     });
   });
+  transferLinks.forEach((link) => {
+    const sourceTransaction = linkedTransactionById.get(link.source_transaction_id);
+    const destinationTransaction = linkedTransactionById.get(link.destination_transaction_id);
+    if (!sourceTransaction || !destinationTransaction) {
+      return;
+    }
+
+    transferLinkByTransactionId.set(link.source_transaction_id, {
+      id: link.id,
+      counterpart: {
+        ...destinationTransaction,
+        account_name: destinationTransaction.accounts?.name ?? 'Unknown account',
+      },
+    });
+    transferLinkByTransactionId.set(link.destination_transaction_id, {
+      id: link.id,
+      counterpart: {
+        ...sourceTransaction,
+        account_name: sourceTransaction.accounts?.name ?? 'Unknown account',
+      },
+    });
+  });
   const transactionsWithPaymentMetadata = transactions.map((transaction) => ({
     ...transaction,
     budget_group: budgetGroupById.get(budgetGroupIdByTransactionId.get(transaction.id) ?? '') ?? null,
     credit_card_payment_link: paymentLinkByTransactionId.get(transaction.id) ?? null,
+    internal_transfer_link: transferLinkByTransactionId.get(transaction.id) ?? null,
     budget_exclusion: budgetExclusionByTransactionId.get(transaction.id) ?? null,
     fun_money_allocations: funMoneyAllocationsByTransactionId.get(transaction.id) ?? [],
   }));
@@ -412,12 +476,14 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       ...transaction,
       budget_group: budgetGroupById.get(budgetGroupIdByTransactionId.get(transaction.id) ?? '') ?? null,
       credit_card_payment_link: paymentLinkByTransactionId.get(transaction.id) ?? null,
+      internal_transfer_link: transferLinkByTransactionId.get(transaction.id) ?? null,
       budget_exclusion: budgetExclusionByTransactionId.get(transaction.id) ?? null,
       fun_money_allocations: funMoneyAllocationsByTransactionId.get(transaction.id) ?? [],
     }))
     .filter(
       (transaction) =>
         !paymentLinkByTransactionId.has(transaction.id) &&
+        !transferLinkByTransactionId.has(transaction.id) &&
         !budgetExclusionByTransactionId.has(transaction.id)
     );
 

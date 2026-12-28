@@ -51,6 +51,10 @@ export default function AccountNameEditor({ accountId, name, officialName }: Acc
     }
   }
 
+  const showOfficialName = Boolean(
+    officialName && officialName.trim().toLowerCase() !== name.trim().toLowerCase()
+  );
+
   if (isEditing) {
     return (
       <Stack spacing={1}>
@@ -99,7 +103,7 @@ export default function AccountNameEditor({ accountId, name, officialName }: Acc
             </span>
           </Tooltip>
         </Stack>
-        {officialName ? (
+        {showOfficialName ? (
           <Typography variant="body2" color="text.secondary">
             {officialName}
           </Typography>
@@ -111,7 +115,7 @@ export default function AccountNameEditor({ accountId, name, officialName }: Acc
 
   return (
     <Stack spacing={0.25}>
-      <Stack direction="row" spacing={0.75} alignItems="center">
+      <Stack direction="row" spacing={0.5} alignItems="center">
         <Box sx={{ minWidth: 0 }}>
           <Typography fontWeight={600}>{name}</Typography>
         </Box>
@@ -119,6 +123,10 @@ export default function AccountNameEditor({ accountId, name, officialName }: Acc
           <IconButton
             size="small"
             aria-label={`Rename ${name}`}
+            sx={{
+              color: 'text.secondary',
+              '&:hover, &:focus-visible': { color: 'text.primary' },
+            }}
             onClick={() => {
               setDraftName(name);
               setError(null);
@@ -129,7 +137,7 @@ export default function AccountNameEditor({ accountId, name, officialName }: Acc
           </IconButton>
         </Tooltip>
       </Stack>
-      {officialName ? (
+      {showOfficialName ? (
         <Typography variant="body2" color="text.secondary">
           {officialName}
         </Typography>

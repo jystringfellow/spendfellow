@@ -190,3 +190,68 @@ test('imported amounts remain read-only while manual transaction details stay ed
   assert.ok(testing.screen.getByLabelText('Date'));
   assert.ok(testing.screen.getByLabelText('Account'));
 });
+
+test('excluded and transfer-linked rows show exclusion badges instead of Uncategorized', () => {
+  renderTable([
+    transaction('Payroll', {
+      category_id: null,
+      budget_exclusion: {
+        transaction_id: 'Payroll',
+        household_id: 'household',
+        reason: 'payroll_contribution',
+        created_by: 'user',
+        created_at: '',
+      },
+    }),
+    transaction('Reimbursement', {
+      category_id: null,
+      internal_transfer_link: {
+        id: 'link-1',
+        counterpart: {
+          id: 'hsa-debit',
+          date: '2026-11-14',
+          amount_cents: 1200,
+          description: 'HSA reimbursement',
+          merchant_name: null,
+          account_name: 'HSA',
+        },
+      },
+    }),
+  ]);
+  assert.ok(testing.screen.getByText('Payroll contribution'));
+  assert.ok(testing.screen.getByText('Internal transfer'));
+  assert.equal(testing.screen.getAllByText('Excluded').length, 2);
+  assert.equal(testing.screen.queryByText('Uncategorized'), null);
+});
+
+test('bulk edit can exclude multiple transactions from budgets', async () => {
+  const { user } = renderTable();
+  await user.click(testing.screen.getByRole('checkbox', { name: 'Select First' }));
+  await user.click(testing.screen.getByRole('checkbox', { name: 'Select Second' }));
+  await user.click(testing.screen.getByRole('button', { name: 'Bulk edit' }));
+  await user.click(testing.screen.getByLabelText('Change budget exclusion'));
+  await user.click(testing.screen.getByRole('button', { name: 'Apply changes' }));
+  await testing.waitFor(() => assert.equal(requests.length, 1));
+  assert.equal(requests[0].url, '/api/transactions/bulk');
+  assert.deepEqual(requests[0].body.budget_exclusion, { reason: 'internal_transfer' });
+});
+
+test('single-row editor can manually exclude any posted transaction from budgets', async () => {
+  const { user } = renderTable([transaction('Deposit', { category_id: null, amount_cents: -5000 })]);
+  await user.click(testing.screen.getByRole('button', { name: 'Edit Deposit' }));
+  await user.click(testing.screen.getByRole('button', { name: 'Transfer / exclude' }));
+  await testing.waitFor(() =>
+    assert.ok(testing.screen.getByRole('dialog', { name: 'Transfer link & budget exclusion' }))
+  );
+  await user.click(testing.screen.getByRole('button', { name: 'Exclude from budget' }));
+  await testing.waitFor(() =>
+    assert.ok(requests.some((request) => request.url === '/api/transaction-budget-exclusions'))
+  );
+  const exclusionRequest = requests.find(
+    (request) => request.url === '/api/transaction-budget-exclusions'
+  );
+  assert.deepEqual(exclusionRequest?.body, {
+    transaction_id: 'Deposit',
+    reason: 'internal_transfer',
+  });
+});

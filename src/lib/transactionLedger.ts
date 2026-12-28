@@ -1,7 +1,73 @@
+import type { TransactionBudgetExclusionReason } from '@/types/database';
+
 export type TransactionDirection = 'expense' | 'income';
+
+export const TRANSACTION_BUDGET_EXCLUSION_REASONS: {
+  value: TransactionBudgetExclusionReason;
+  label: string;
+  shortLabel: string;
+  description: string;
+}[] = [
+  {
+    value: 'credit_card_payment',
+    label: 'Credit card payment',
+    shortLabel: 'CC payment',
+    description: 'Paying off a credit card balance from a bank account.',
+  },
+  {
+    value: 'internal_transfer',
+    label: 'Internal transfer / reimbursement',
+    shortLabel: 'Internal transfer',
+    description: 'Moving money between your own accounts, including HSA reimbursements.',
+  },
+  {
+    value: 'payroll_contribution',
+    label: 'Payroll / employer contribution',
+    shortLabel: 'Payroll contribution',
+    description: 'Pre-tax or employer deposits (such as HSA payroll contributions).',
+  },
+  {
+    value: 'account_growth',
+    label: 'Interest / account growth',
+    shortLabel: 'Account growth',
+    description: 'Interest, dividends, or growth that is not spendable cash flow.',
+  },
+  {
+    value: 'other',
+    label: 'Other non-budget transaction',
+    shortLabel: 'Excluded',
+    description: 'Any other transaction you want to keep in the ledger but omit from budgets.',
+  },
+];
+
+export function isBudgetExclusionReason(value: unknown): value is TransactionBudgetExclusionReason {
+  return TRANSACTION_BUDGET_EXCLUSION_REASONS.some((option) => option.value === value);
+}
+
+export function getBudgetExclusionReasonLabel(reason: TransactionBudgetExclusionReason): string {
+  return (
+    TRANSACTION_BUDGET_EXCLUSION_REASONS.find((option) => option.value === reason)?.label ??
+    'Excluded from budget'
+  );
+}
+
+export function getBudgetExclusionReasonShortLabel(reason: TransactionBudgetExclusionReason): string {
+  return (
+    TRANSACTION_BUDGET_EXCLUSION_REASONS.find((option) => option.value === reason)?.shortLabel ??
+    'Excluded'
+  );
+}
 
 export interface CreditCardPaymentTransactionShape {
   id: string;
+  amountCents: number;
+  accountType: string;
+  pending?: boolean;
+}
+
+export interface InternalTransferTransactionShape {
+  id: string;
+  accountId: string;
   amountCents: number;
   accountType: string;
   pending?: boolean;
@@ -18,6 +84,16 @@ export function isCreditCardPaymentTransaction(
     (transaction.accountType === 'depository' && transaction.amountCents > 0) ||
     (transaction.accountType === 'credit' && transaction.amountCents < 0)
   );
+}
+
+export function isInternalTransferTransaction(
+  transaction: Pick<InternalTransferTransactionShape, 'amountCents' | 'accountType' | 'pending'>
+): boolean {
+  if (transaction.pending) {
+    return false;
+  }
+
+  return transaction.accountType === 'depository' && transaction.amountCents !== 0;
 }
 
 export function isIsoDate(value: unknown): value is string {
@@ -57,6 +133,32 @@ export function getCreditCardPaymentRoles(
   return {
     checkingTransactionId: checking.id,
     creditTransactionId: credit.id,
+  };
+}
+
+export function getInternalTransferRoles(
+  first: InternalTransferTransactionShape,
+  second: InternalTransferTransactionShape
+): { sourceTransactionId: string; destinationTransactionId: string } | null {
+  if (
+    !isInternalTransferTransaction(first) ||
+    !isInternalTransferTransaction(second) ||
+    first.accountId === second.accountId ||
+    first.amountCents + second.amountCents !== 0
+  ) {
+    return null;
+  }
+
+  const source = [first, second].find((transaction) => transaction.amountCents > 0);
+  const destination = [first, second].find((transaction) => transaction.amountCents < 0);
+
+  if (!source || !destination) {
+    return null;
+  }
+
+  return {
+    sourceTransactionId: source.id,
+    destinationTransactionId: destination.id,
   };
 }
 
