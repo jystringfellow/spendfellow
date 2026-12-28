@@ -236,12 +236,22 @@ test('bulk edit can exclude multiple transactions from budgets', async () => {
   assert.deepEqual(requests[0].body.budget_exclusion, { reason: 'internal_transfer' });
 });
 
-test('single-row editor can manually exclude any posted transaction from budgets', async () => {
-  const { user } = renderTable([transaction('Deposit', { category_id: null, amount_cents: -5000 })]);
+test('single-row editor puts exclusion front and center with inferred reason and keeps bank-transfer linking optional', async () => {
+  const { user } = renderTable([
+    transaction('Deposit', {
+      category_id: null,
+      amount_cents: -5000,
+      accounts: { name: 'HSA', type: 'depository', subtype: 'hsa', source: 'plaid' },
+    }),
+  ]);
   await user.click(testing.screen.getByRole('button', { name: 'Edit Deposit' }));
-  await user.click(testing.screen.getByRole('button', { name: 'Transfer / exclude' }));
+  await user.click(testing.screen.getByRole('button', { name: 'Exclude from budget' }));
   await testing.waitFor(() =>
-    assert.ok(testing.screen.getByRole('dialog', { name: 'Transfer link & budget exclusion' }))
+    assert.ok(testing.screen.getByRole('dialog', { name: 'Exclude from budget' }))
+  );
+  assert.equal(
+    requests.some((request) => request.url.startsWith('/api/internal-transfer-links')),
+    false
   );
   await user.click(testing.screen.getByRole('button', { name: 'Exclude from budget' }));
   await testing.waitFor(() =>
@@ -252,6 +262,6 @@ test('single-row editor can manually exclude any posted transaction from budgets
   );
   assert.deepEqual(exclusionRequest?.body, {
     transaction_id: 'Deposit',
-    reason: 'internal_transfer',
+    reason: 'payroll_contribution',
   });
 });

@@ -7,6 +7,7 @@ import {
   getBudgetExclusionReasonShortLabel,
   getCreditCardPaymentRoles,
   getInternalTransferRoles,
+  inferDefaultBudgetExclusionReason,
   isBudgetExclusionReason,
   isCreditCardPaymentTransaction,
   isInternalTransferTransaction,
@@ -132,4 +133,50 @@ test('validates and labels generalized budget exclusion reasons', () => {
   assert.equal(isBudgetExclusionReason('unknown_reason'), false);
   assert.equal(getBudgetExclusionReasonShortLabel('payroll_contribution'), 'Payroll contribution');
   assert.equal(getBudgetExclusionReasonLabel('account_growth'), 'Interest / account growth');
+});
+
+test('infers sensible default budget exclusion reasons from generic account and text cues', () => {
+  assert.equal(
+    inferDefaultBudgetExclusionReason({
+      amountCents: -125,
+      accountType: 'depository',
+      accountSubtype: 'hsa',
+      description: 'Monthly Interest Paid',
+    }),
+    'account_growth'
+  );
+  assert.equal(
+    inferDefaultBudgetExclusionReason({
+      amountCents: -25_000,
+      accountType: 'depository',
+      accountSubtype: 'hsa',
+      description: 'Employer Contribution',
+    }),
+    'payroll_contribution'
+  );
+  assert.equal(
+    inferDefaultBudgetExclusionReason({
+      amountCents: -50_000,
+      accountType: 'credit',
+      description: 'Payment Thank You',
+    }),
+    'credit_card_payment'
+  );
+  assert.equal(
+    inferDefaultBudgetExclusionReason({
+      amountCents: 20_000,
+      accountType: 'depository',
+      accountSubtype: 'hsa',
+      description: 'Online Reimbursement',
+    }),
+    'internal_transfer'
+  );
+  assert.equal(
+    inferDefaultBudgetExclusionReason({
+      amountCents: 4_500,
+      accountType: 'credit',
+      description: 'Merchant Charge',
+    }),
+    'other'
+  );
 });

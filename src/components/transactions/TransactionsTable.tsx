@@ -57,6 +57,7 @@ export interface EditableTransactionRow extends Transaction {
   accounts: {
     name: string;
     type: string;
+    subtype?: string | null;
     source: 'plaid' | 'manual';
   } | null;
   amazon_match?: AmazonTransactionMatch | null;
