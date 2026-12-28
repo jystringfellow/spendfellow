@@ -58,6 +58,37 @@ export function getBudgetExclusionReasonShortLabel(reason: TransactionBudgetExcl
   );
 }
 
+export function inferDefaultBudgetExclusionReason(transaction: {
+  amountCents: number;
+  accountType?: string | null;
+  accountSubtype?: string | null;
+  description?: string | null;
+  merchantName?: string | null;
+}): TransactionBudgetExclusionReason {
+  const text = `${transaction.merchantName ?? ''} ${transaction.description ?? ''}`.toLowerCase();
+  if (/\b(interest|dividend|yield|apy)\b/.test(text)) {
+    return 'account_growth';
+  }
+
+  if (transaction.accountType === 'credit' && transaction.amountCents < 0) {
+    return 'credit_card_payment';
+  }
+
+  if (
+    transaction.accountType === 'depository' &&
+    transaction.accountSubtype?.toLowerCase() === 'hsa' &&
+    transaction.amountCents < 0
+  ) {
+    return 'payroll_contribution';
+  }
+
+  if (transaction.accountType === 'depository') {
+    return 'internal_transfer';
+  }
+
+  return 'other';
+}
+
 export interface CreditCardPaymentTransactionShape {
   id: string;
   amountCents: number;

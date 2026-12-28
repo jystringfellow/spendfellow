@@ -218,7 +218,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
           .order('sort_order', { ascending: true })
           .order('name', { ascending: true }),
         supabase.from('tags').select('id, name, color').eq('household_id', household.id).order('name'),
-        supabase.from('accounts').select('id, name, type, source').eq('household_id', household.id).eq('is_active', true).order('name'),
+        supabase.from('accounts').select('id, name, type, subtype, source').eq('household_id', household.id).eq('is_active', true).order('name'),
         supabase
           .from('budget_transaction_groups')
           .select('*')
@@ -272,7 +272,14 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       (splitCountByTransactionId.get(transactionSplit.transaction_id) ?? 0) + 1
     );
   });
+  const accountSubtypeById = new Map<string, string | null>(
+    ((accountRows ?? []) as Array<{ id: string; subtype: string | null }>).map((account) => [
+      account.id,
+      account.subtype,
+    ])
+  );
   const mapViewRowToAccount = (row: {
+    account_id?: string | null;
     account_name?: string | null;
     account_type?: string | null;
     account_source?: 'plaid' | 'manual' | null;
@@ -281,6 +288,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       ? {
           name: row.account_name,
           type: row.account_type ?? '',
+          subtype: row.account_id ? accountSubtypeById.get(row.account_id) ?? null : null,
           source: row.account_source ?? ('plaid' as const),
         }
       : null;

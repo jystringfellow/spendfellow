@@ -30,6 +30,7 @@ import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
 import { findUniqueAmazonRefundItemIds } from '@/lib/amazonRefundItems';
 import { allocateAmazonSplitAmounts } from '@/lib/amazonSplitAllocation';
 import { formatCurrency, parseCurrencyToCents } from '@/lib/money';
+import { inferDefaultBudgetExclusionReason } from '@/lib/transactionLedger';
 import type { BudgetTransactionGroup, Category, Tag } from '@/types/database';
 import TagAutocomplete from './TagAutocomplete';
 import CategoryPicker from './CategoryPicker';
@@ -696,6 +697,13 @@ export default function CategorizationModeButton({
                 ccLink={currentTransaction.credit_card_payment_link ?? null}
                 transferLink={currentTransaction.internal_transfer_link ?? null}
                 exclusion={currentTransaction.budget_exclusion ?? null}
+                defaultExclusionReason={inferDefaultBudgetExclusionReason({
+                  amountCents: currentTransaction.amount_cents,
+                  accountType: currentTransaction.accounts?.type,
+                  accountSubtype: currentTransaction.accounts?.subtype,
+                  description: currentTransaction.description,
+                  merchantName: currentTransaction.merchant_name,
+                })}
                 pending={currentTransaction.pending}
                 ccEligible={
                   !currentTransaction.pending &&
