@@ -281,6 +281,65 @@ test('categorization allows typing immediately, Enter to select, Enter again to 
   });
 });
 
+test('categorization pre-fills high-confidence suggestions for one-Enter confirm and shows chips for mixed merchants', async () => {
+  const CategorizationModeButton = (await import('../src/components/transactions/CategorizationModeButton')).default;
+  testing.render(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(
+        ThemeProvider,
+        { theme: createAppTheme('dark') },
+        createElement(CategorizationModeButton, {
+          transactions: [
+            transaction('AutoSuggested', {
+              category_id: null,
+              category_suggestion: {
+                autoFillCategoryId: 'groceries',
+                matchedBy: 'merchant',
+                totalMatches: 5,
+                candidates: [{ categoryId: 'groceries', count: 5, share: 1 }],
+              },
+            }),
+            transaction('MixedMerchant', {
+              category_id: null,
+              category_suggestion: {
+                autoFillCategoryId: null,
+                matchedBy: 'merchant',
+                totalMatches: 6,
+                candidates: [
+                  { categoryId: 'groceries', count: 4, share: 4 / 6 },
+                  { categoryId: 'rent', count: 2, share: 2 / 6 },
+                ],
+              },
+            }),
+          ],
+          categories,
+          tags: [],
+          budgetGroups: [],
+        })
+      )
+    )
+  );
+  const user = userEvent.setup();
+  await user.click(testing.screen.getByRole('button', { name: 'Categorize uncategorized (2)' }));
+
+  const autoInput = testing.screen.getByRole('combobox', { name: 'Transaction category' }) as HTMLInputElement;
+  assert.equal(autoInput.value, 'Groceries');
+  assert.ok(testing.screen.getByText(/Suggested from 5 past transactions/i));
+
+  autoInput.focus();
+  await user.keyboard('{Enter}');
+  await testing.waitFor(() => assert.equal(requests[0]?.url, '/api/transactions/AutoSuggested'));
+  assert.equal(requests[0]?.body.category_id, 'groceries');
+
+  await testing.waitFor(() => assert.ok(testing.screen.getByText('MixedMerchant', { exact: true })));
+  const mixedInput = testing.screen.getByRole('combobox', { name: 'Transaction category' }) as HTMLInputElement;
+  assert.equal(mixedInput.value, '');
+  await user.click(testing.screen.getByRole('button', { name: 'Rent · 2×' }));
+  assert.equal(mixedInput.value, 'Rent');
+});
+
 test('single-row editor puts exclusion front and center with inferred reason and keeps bank-transfer linking optional', async () => {
   const { user } = renderTable([
     transaction('Deposit', {

@@ -17,6 +17,11 @@ import type { CreditCardPaymentLinkSummary } from '@/components/transactions/Cre
 import type { FunMoneyAllocationSummary } from '@/components/transactions/FunMoneyAllocationButton';
 import { getCurrentHousehold } from '@/lib/households';
 import { matchAmazonPaymentsToTransactions } from '@/lib/amazonTransactionMatching';
+import {
+  buildCategorySuggestions,
+  type CategorySuggestionSummary,
+  type HistoricalCategorizedTransaction,
+} from '@/lib/categorySuggestions';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
 import type {
   AmazonOrder,
@@ -565,9 +570,44 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     });
   }
 
+  const suggestionTargets = Array.from(
+    new Map(
+      [
+        ...uncategorizedTransactionsWithoutPayments,
+        ...transactionsWithPaymentMetadata.filter(
+          (transaction) =>
+            !transaction.category_id &&
+            transaction.transaction_split_count === 0 &&
+            !transaction.credit_card_payment_link &&
+            !transaction.internal_transfer_link &&
+            !transaction.budget_exclusion
+        ),
+      ].map((transaction) => [transaction.id, transaction])
+    ).values()
+  );
+  const { data: historicalCategorizedRows } =
+    household && suggestionTargets.length > 0
+      ? await supabase
+          .from('transactions')
+          .select('merchant_name, description, amount_cents, category_id')
+          .eq('household_id', household.id)
+          .not('category_id', 'is', null)
+          .order('date', { ascending: false })
+          .limit(5000)
+      : { data: [] };
+  const suggestionByTransactionId: Map<string, CategorySuggestionSummary> =
+    suggestionTargets.length > 0
+      ? buildCategorySuggestions(
+          suggestionTargets,
+          (historicalCategorizedRows ?? []) as HistoricalCategorizedTransaction[],
+          new Set(categories.map((category) => category.id))
+        )
+      : new Map();
+
   const uncategorizedTransactionsWithAmazonMatches = uncategorizedTransactionsWithoutPayments.map((transaction) => ({
     ...transaction,
     amazon_match: amazonMatchByTransactionId.get(transaction.id) ?? null,
+    category_suggestion: suggestionByTransactionId.get(transaction.id) ?? null,
   }));
 
   return (
@@ -610,7 +650,11 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
           {transactions.length > 0 ? (
             <>
               <TransactionsTable
-                transactions={transactionsWithPaymentMetadata.map((transaction) => ({ ...transaction, amazon_match: amazonMatchByTransactionId.get(transaction.id) ?? null }))}
+                transactions={transactionsWithPaymentMetadata.map((transaction) => ({
+                  ...transaction,
+                  amazon_match: amazonMatchByTransactionId.get(transaction.id) ?? null,
+                  category_suggestion: suggestionByTransactionId.get(transaction.id) ?? null,
+                }))}
                 categories={categories}
                 tags={tags}
                 accounts={accountOptions}
