@@ -24,7 +24,13 @@ interface CollapseContextValue {
 
 const CollapseContext = createContext<CollapseContextValue | null>(null);
 
-export function LinkedInstitutionCollapseProvider({ children }: { children: ReactNode }) {
+export function LinkedInstitutionCollapseProvider({
+  header,
+  children,
+}: {
+  header?: ReactNode;
+  children: ReactNode;
+}) {
   const [expandSignal, setExpandSignal] = useState(0);
   const [collapseSignal, setCollapseSignal] = useState(0);
   const value = useMemo(() => ({ expandSignal, collapseSignal }), [expandSignal, collapseSignal]);
@@ -32,13 +38,21 @@ export function LinkedInstitutionCollapseProvider({ children }: { children: Reac
   return (
     <CollapseContext.Provider value={value}>
       <Stack spacing={2}>
-        <Stack direction="row" spacing={1} justifyContent="flex-end">
-          <Button size="small" variant="text" onClick={() => setExpandSignal((signal) => signal + 1)}>
-            Expand all
-          </Button>
-          <Button size="small" variant="text" onClick={() => setCollapseSignal((signal) => signal + 1)}>
-            Collapse all
-          </Button>
+        <Stack
+          direction={{ xs: 'column', sm: 'row' }}
+          spacing={1.5}
+          justifyContent={header ? 'space-between' : 'flex-end'}
+          alignItems={{ xs: 'flex-start', sm: 'flex-end' }}
+        >
+          {header ? <Box sx={{ minWidth: 0 }}>{header}</Box> : null}
+          <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+            <Button size="small" variant="text" onClick={() => setExpandSignal((signal) => signal + 1)}>
+              Expand all
+            </Button>
+            <Button size="small" variant="text" onClick={() => setCollapseSignal((signal) => signal + 1)}>
+              Collapse all
+            </Button>
+          </Stack>
         </Stack>
         {children}
       </Stack>
@@ -87,34 +101,70 @@ export function LinkedInstitutionCard({
   return (
     <Paper sx={{ overflow: 'hidden' }}>
       <Box sx={{ p: 2.5 }}>
-        <Stack direction={{ xs: 'column', md: 'row' }} justifyContent="space-between" spacing={2}>
-          <Stack direction="row" spacing={1} alignItems="center" useFlexGap sx={{ flexWrap: 'wrap' }}>
+        <Stack
+          direction={{ xs: 'column', md: 'row' }}
+          justifyContent="space-between"
+          alignItems={{ xs: 'stretch', md: 'center' }}
+          spacing={2}
+        >
+          <Stack direction="row" spacing={1} alignItems="flex-start" sx={{ minWidth: 0 }}>
             <IconButton
               size="small"
               aria-label={isOpen ? `Collapse ${title}` : `Expand ${title}`}
               aria-expanded={isOpen}
               aria-controls={contentId}
               onClick={() => setIsOpen((open) => !open)}
+              sx={{ mt: 0.25 }}
             >
               {isOpen ? <ExpandLessIcon fontSize="small" /> : <ExpandMoreIcon fontSize="small" />}
             </IconButton>
-            <Box sx={{ minWidth: 0 }}>
-              <Button color="inherit" onClick={() => setIsOpen((open) => !open)} aria-expanded={isOpen} aria-controls={contentId}
-                sx={{ p: 0, minWidth: 0, justifyContent: 'flex-start', textAlign: 'left' }}>
-                <Typography variant="h6" component="span">{title}</Typography>
-              </Button>
-              {summary ? <Typography variant="body2" color="text.secondary">{summary}</Typography> : null}
-              {lastSynced ? <Typography variant="caption" color="text.secondary">Last synced: {lastSynced}</Typography> : null}
-            </Box>
-            {status ? <Chip size="small" variant="outlined" color={status === 'Connected' ? 'success' : status === 'Needs attention' ? 'warning' : 'default'} label={status} /> : null}
-            <Tooltip title={info}>
-              <IconButton size="small" aria-label={`${title} sync details`}>
-                <InfoOutlinedIcon fontSize="small" />
-              </IconButton>
-            </Tooltip>
+            <Stack spacing={0.5} sx={{ minWidth: 0 }}>
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                <Button
+                  color="inherit"
+                  onClick={() => setIsOpen((open) => !open)}
+                  aria-expanded={isOpen}
+                  aria-controls={contentId}
+                  sx={{ p: 0, minWidth: 0, minHeight: 0, justifyContent: 'flex-start', textAlign: 'left' }}
+                >
+                  <Typography variant="h6" component="span">
+                    {title}
+                  </Typography>
+                </Button>
+                {status ? (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color={
+                      status === 'Connected'
+                        ? 'success'
+                        : status === 'Needs attention'
+                          ? 'warning'
+                          : 'default'
+                    }
+                    label={status}
+                  />
+                ) : null}
+                <Tooltip title={info}>
+                  <IconButton size="small" aria-label={`${title} sync details`} sx={{ color: 'text.secondary' }}>
+                    <InfoOutlinedIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              </Stack>
+              {summary || lastSynced ? (
+                <Typography variant="body2" color="text.secondary">
+                  {[summary, lastSynced ? `Last synced ${lastSynced}` : null].filter(Boolean).join(' · ')}
+                </Typography>
+              ) : null}
+            </Stack>
           </Stack>
           {actions ? (
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ xs: 'stretch', sm: 'flex-start' }}>
+            <Stack
+              direction={{ xs: 'column', sm: 'row' }}
+              spacing={1}
+              alignItems={{ xs: 'stretch', sm: 'center' }}
+              sx={{ flexShrink: 0 }}
+            >
               {actions}
             </Stack>
           ) : null}

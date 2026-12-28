@@ -56,6 +56,35 @@ test('account rename keeps the draft after a network failure and allows retry', 
   await testing.waitFor(() => assert.equal(testing.screen.queryByLabelText('Account name'), null));
 });
 
+test('account name editor hides duplicate official names and keeps distinct ones', () => {
+  const { rerender } = testing.render(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(AccountNameEditor, {
+        accountId: 'account',
+        name: 'Cash Account',
+        officialName: 'cash account',
+      })
+    )
+  );
+  assert.equal(testing.screen.getAllByText(/cash account/i).length, 1);
+
+  rerender(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(AccountNameEditor, {
+        accountId: 'account',
+        name: 'Everyday Card',
+        officialName: 'Rewards Visa Signature',
+      })
+    )
+  );
+  assert.ok(testing.screen.getByText('Everyday Card'));
+  assert.ok(testing.screen.getByText('Rewards Visa Signature'));
+});
+
 test('balance category recovers from network failure without leaving the control disabled', async () => {
   const user = render(createElement(AccountBalanceCategorySelect, { accountId: 'account', value: null, inferredValue: null }));
   await user.click(testing.screen.getByRole('combobox', { name: 'Balance category' }));

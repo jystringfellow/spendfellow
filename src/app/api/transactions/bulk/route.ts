@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentHousehold } from '@/lib/households';
+import { isBudgetExclusionReason } from '@/lib/transactionLedger';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
 import { createServiceSupabaseClient } from '@/lib/supabaseService';
+import type { TransactionBudgetExclusionReason } from '@/types/database';
 
 interface BulkTransactionUpdatePayload {
   transaction_ids?: string[];
@@ -15,6 +17,9 @@ interface BulkTransactionUpdatePayload {
   budget_group?: {
     group_id?: string | null;
     group_name?: string | null;
+  };
+  budget_exclusion?: {
+    reason: TransactionBudgetExclusionReason | null;
   };
 }
 
@@ -38,7 +43,7 @@ export async function PATCH(request: NextRequest) {
   if (transactionIds.length > 500) {
     return NextResponse.json({ error: 'Bulk edits are limited to 500 transactions at a time.' }, { status: 400 });
   }
-  if (!payload.category && !payload.tags && !payload.budget_group) {
+  if (!payload.category && !payload.tags && !payload.budget_group && !payload.budget_exclusion) {
     return NextResponse.json({ error: 'Choose at least one change to apply.' }, { status: 400 });
   }
 
@@ -60,7 +65,7 @@ export async function PATCH(request: NextRequest) {
   const serviceSupabase = createServiceSupabaseClient();
   const { data: transactionRows, error: transactionsError } = await serviceSupabase
     .from('transactions')
-    .select('id')
+    .select('id, pending')
     .eq('household_id', household.id)
     .in('id', transactionIds);
 
@@ -72,6 +77,57 @@ export async function PATCH(request: NextRequest) {
   }
 
   let normalizedCategoryId: string | null | undefined;
+  if (payload.budget_exclusion) {
+    if (
+      payload.budget_exclusion.reason !== null &&
+      !isBudgetExclusionReason(payload.budget_exclusion.reason)
+    ) {
+      return NextResponse.json({ error: 'Choose a valid budget exclusion reason.' }, { status: 400 });
+    }
+
+    if (payload.budget_exclusion.reason !== null) {
+      if ((transactionRows ?? []).some((row) => row.pending)) {
+        return NextResponse.json(
+          { error: 'Only posted transactions can be excluded from the budget.' },
+          { status: 400 }
+        );
+      }
+
+      const [
+        { data: ccLinks, error: ccLinksError },
+        { data: transferLinks, error: transferLinksError },
+      ] = await Promise.all([
+        serviceSupabase
+          .from('credit_card_payment_links')
+          .select('id')
+          .eq('household_id', household.id)
+          .or(
+            `checking_transaction_id.in.(${transactionIds.join(',')}),credit_transaction_id.in.(${transactionIds.join(',')})`
+          )
+          .limit(1),
+        serviceSupabase
+          .from('internal_transfer_links')
+          .select('id')
+          .eq('household_id', household.id)
+          .or(
+            `source_transaction_id.in.(${transactionIds.join(',')}),destination_transaction_id.in.(${transactionIds.join(',')})`
+          )
+          .limit(1),
+      ]);
+
+      const linksLookupError = ccLinksError ?? transferLinksError;
+      if (linksLookupError) {
+        return NextResponse.json({ error: linksLookupError.message }, { status: 500 });
+      }
+      if ((ccLinks ?? []).length > 0 || (transferLinks ?? []).length > 0) {
+        return NextResponse.json(
+          { error: 'Linked payment or transfer transactions are already excluded from the budget.' },
+          { status: 409 }
+        );
+      }
+    }
+  }
+
   if (payload.category) {
     normalizedCategoryId = payload.category.category_id || null;
 
@@ -191,6 +247,57 @@ export async function PATCH(request: NextRequest) {
     }
   }
 
+  if (payload.budget_exclusion) {
+    if (
+      payload.budget_exclusion.reason !== null &&
+      !isBudgetExclusionReason(payload.budget_exclusion.reason)
+    ) {
+      return NextResponse.json({ error: 'Choose a valid budget exclusion reason.' }, { status: 400 });
+    }
+
+    if (payload.budget_exclusion.reason !== null) {
+      if ((transactionRows ?? []).some((row) => row.pending)) {
+        return NextResponse.json(
+          { error: 'Only posted transactions can be excluded from the budget.' },
+          { status: 400 }
+        );
+      }
+
+      const [
+        { data: ccLinks, error: ccLinksError },
+        { data: transferLinks, error: transferLinksError },
+      ] = await Promise.all([
+        serviceSupabase
+          .from('credit_card_payment_links')
+          .select('id')
+          .eq('household_id', household.id)
+          .or(
+            `checking_transaction_id.in.(${transactionIds.join(',')}),credit_transaction_id.in.(${transactionIds.join(',')})`
+          )
+          .limit(1),
+        serviceSupabase
+          .from('internal_transfer_links')
+          .select('id')
+          .eq('household_id', household.id)
+          .or(
+            `source_transaction_id.in.(${transactionIds.join(',')}),destination_transaction_id.in.(${transactionIds.join(',')})`
+          )
+          .limit(1),
+      ]);
+
+      const linksLookupError = ccLinksError ?? transferLinksError;
+      if (linksLookupError) {
+        return NextResponse.json({ error: linksLookupError.message }, { status: 500 });
+      }
+      if ((ccLinks ?? []).length > 0 || (transferLinks ?? []).length > 0) {
+        return NextResponse.json(
+          { error: 'Linked payment or transfer transactions are already excluded from the budget.' },
+          { status: 409 }
+        );
+      }
+    }
+  }
+
   if (payload.category) {
     const { error: categoryUpdateError } = await serviceSupabase
       .from('transactions')
@@ -254,6 +361,36 @@ export async function PATCH(request: NextRequest) {
 
       if (removeGroupError) {
         return NextResponse.json({ error: removeGroupError.message }, { status: 500 });
+      }
+    }
+  }
+
+  if (payload.budget_exclusion) {
+    if (payload.budget_exclusion.reason !== null) {
+      const { error: excludeError } = await serviceSupabase
+        .from('transaction_budget_exclusions')
+        .upsert(
+          transactionIds.map((transactionId) => ({
+            transaction_id: transactionId,
+            household_id: household.id,
+            reason: payload.budget_exclusion!.reason,
+            created_by: user.id,
+          })),
+          { onConflict: 'transaction_id' }
+        );
+
+      if (excludeError) {
+        return NextResponse.json({ error: excludeError.message }, { status: 500 });
+      }
+    } else {
+      const { error: includeError } = await serviceSupabase
+        .from('transaction_budget_exclusions')
+        .delete()
+        .eq('household_id', household.id)
+        .in('transaction_id', transactionIds);
+
+      if (includeError) {
+        return NextResponse.json({ error: includeError.message }, { status: 500 });
       }
     }
   }

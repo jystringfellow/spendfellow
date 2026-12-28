@@ -3,8 +3,13 @@ import test from 'node:test';
 import {
   addDaysToIsoDate,
   applyTransactionDirection,
+  getBudgetExclusionReasonLabel,
+  getBudgetExclusionReasonShortLabel,
   getCreditCardPaymentRoles,
+  getInternalTransferRoles,
+  isBudgetExclusionReason,
   isCreditCardPaymentTransaction,
+  isInternalTransferTransaction,
   isIsoDate,
   normalizeLedgerText,
 } from '../src/lib/transactionLedger';
@@ -70,4 +75,61 @@ test('normalizes ledger input and date windows', () => {
   assert.equal(isIsoDate('07/21/2026'), false);
   assert.equal(addDaysToIsoDate('2026-07-21', -14), '2026-07-07');
   assert.equal(addDaysToIsoDate('2026-07-21', 14), '2026-08-04');
+});
+
+test('recognizes equal-and-opposite internal transfers across different depository accounts', () => {
+  assert.deepEqual(
+    getInternalTransferRoles(
+      { id: 'checking-deposit', accountId: 'checking', amountCents: -25_000, accountType: 'depository' },
+      { id: 'hsa-withdrawal', accountId: 'hsa', amountCents: 25_000, accountType: 'depository' }
+    ),
+    { sourceTransactionId: 'hsa-withdrawal', destinationTransactionId: 'checking-deposit' }
+  );
+  assert.equal(
+    isInternalTransferTransaction({ amountCents: -25_000, accountType: 'depository' }),
+    true
+  );
+  assert.equal(
+    isInternalTransferTransaction({ amountCents: -25_000, accountType: 'depository', pending: true }),
+    false
+  );
+  assert.equal(
+    isInternalTransferTransaction({ amountCents: -25_000, accountType: 'credit' }),
+    false
+  );
+});
+
+test('rejects invalid internal transfer pairs', () => {
+  assert.equal(
+    getInternalTransferRoles(
+      { id: 'a', accountId: 'same-account', amountCents: 10_000, accountType: 'depository' },
+      { id: 'b', accountId: 'same-account', amountCents: -10_000, accountType: 'depository' }
+    ),
+    null
+  );
+  assert.equal(
+    getInternalTransferRoles(
+      { id: 'a', accountId: 'checking', amountCents: 10_000, accountType: 'depository' },
+      { id: 'b', accountId: 'card', amountCents: -10_000, accountType: 'credit' }
+    ),
+    null
+  );
+  assert.equal(
+    getInternalTransferRoles(
+      { id: 'a', accountId: 'checking', amountCents: 10_000, accountType: 'depository' },
+      { id: 'b', accountId: 'hsa', amountCents: -9_999, accountType: 'depository' }
+    ),
+    null
+  );
+});
+
+test('validates and labels generalized budget exclusion reasons', () => {
+  assert.equal(isBudgetExclusionReason('credit_card_payment'), true);
+  assert.equal(isBudgetExclusionReason('internal_transfer'), true);
+  assert.equal(isBudgetExclusionReason('payroll_contribution'), true);
+  assert.equal(isBudgetExclusionReason('account_growth'), true);
+  assert.equal(isBudgetExclusionReason('other'), true);
+  assert.equal(isBudgetExclusionReason('unknown_reason'), false);
+  assert.equal(getBudgetExclusionReasonShortLabel('payroll_contribution'), 'Payroll contribution');
+  assert.equal(getBudgetExclusionReasonLabel('account_growth'), 'Interest / account growth');
 });

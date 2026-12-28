@@ -693,15 +693,22 @@ export default function CategorizationModeButton({
 
               <CreditCardPaymentLinkButton
                 transactionId={currentTransaction.id}
-                link={currentTransaction.credit_card_payment_link ?? null}
-                marked={currentTransaction.budget_exclusion?.reason === 'credit_card_payment'}
-                eligible={
+                ccLink={currentTransaction.credit_card_payment_link ?? null}
+                transferLink={currentTransaction.internal_transfer_link ?? null}
+                exclusion={currentTransaction.budget_exclusion ?? null}
+                pending={currentTransaction.pending}
+                ccEligible={
                   !currentTransaction.pending &&
                   ((currentTransaction.accounts?.type === 'depository' && currentTransaction.amount_cents > 0) ||
                     (currentTransaction.accounts?.type === 'credit' && currentTransaction.amount_cents < 0))
                 }
+                transferEligible={
+                  !currentTransaction.pending &&
+                  currentTransaction.accounts?.type === 'depository' &&
+                  currentTransaction.amount_cents !== 0
+                }
                 onLinked={completeCurrentAfterPaymentLink}
-                onMarked={completeCurrentAfterPaymentMark}
+                onExcluded={completeCurrentAfterPaymentMark}
               />
 
               <FunMoneyAllocationButton
@@ -715,6 +722,7 @@ export default function CategorizationModeButton({
                   !currentTransaction.pending &&
                   currentTransaction.amount_cents < 0 &&
                   !currentTransaction.credit_card_payment_link &&
+                  !currentTransaction.internal_transfer_link &&
                   !currentTransaction.budget_exclusion
                 }
               />

@@ -30,6 +30,10 @@ import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
 import Snackbar from '@mui/material/Snackbar';
 import CategorizationModeButton from './CategorizationModeButton';
 import { formatCurrency } from '@/lib/money';
+import {
+  getBudgetExclusionReasonShortLabel,
+  TRANSACTION_BUDGET_EXCLUSION_REASONS,
+} from '@/lib/transactionLedger';
 import { type CreditCardPaymentLinkSummary } from './CreditCardPaymentLinkButton';
 import {
   type FunMoneyAllocationSummary,
@@ -42,9 +46,11 @@ import type {
   Tag,
   Transaction,
   TransactionBudgetExclusion,
+  TransactionBudgetExclusionReason,
 } from '@/types/database';
 
 const CREATE_BUDGET_GROUP_VALUE = '__create_budget_group__';
+const INCLUDE_IN_BUDGET_VALUE = '__include_in_budget__';
 
 export interface EditableTransactionRow extends Transaction {
   transaction_splits?: { id: string; amount_cents: number; category_id: string | null; notes: string | null; tag_ids: string[] }[];
@@ -57,6 +63,7 @@ export interface EditableTransactionRow extends Transaction {
   transaction_tag_ids: string[];
   transaction_split_count: number;
   credit_card_payment_link?: CreditCardPaymentLinkSummary | null;
+  internal_transfer_link?: CreditCardPaymentLinkSummary | null;
   budget_exclusion?: TransactionBudgetExclusion | null;
   fun_money_allocations: FunMoneyAllocationSummary[];
   budget_group: Pick<BudgetTransactionGroup, 'id' | 'name'> | null;
@@ -121,6 +128,10 @@ export default function TransactionsTable({
   const [applyBulkBudgetGroup, setApplyBulkBudgetGroup] = useState(false);
   const [bulkBudgetGroupId, setBulkBudgetGroupId] = useState('');
   const [bulkBudgetGroupName, setBulkBudgetGroupName] = useState('');
+  const [applyBulkExclusion, setApplyBulkExclusion] = useState(false);
+  const [bulkExclusionValue, setBulkExclusionValue] = useState<
+    TransactionBudgetExclusionReason | typeof INCLUDE_IN_BUDGET_VALUE
+  >('internal_transfer');
   const [isBulkSaving, setIsBulkSaving] = useState(false);
   const [bulkError, setBulkError] = useState<string | null>(null);
   const [editorSession, setEditorSession] = useState<{ initial: EditableTransactionRow; transactions: EditableTransactionRow[] } | null>(null);
@@ -160,7 +171,7 @@ export default function TransactionsTable({
 
   function closeBulkEditor() {
     if (isBulkSaving) return;
-    if (applyBulkCategory || applyBulkTags || applyBulkBudgetGroup) setDiscardBulk(true);
+    if (applyBulkCategory || applyBulkTags || applyBulkBudgetGroup || applyBulkExclusion) setDiscardBulk(true);
     else setBulkEditorOpen(false);
   }
 
@@ -170,7 +181,7 @@ export default function TransactionsTable({
       return;
     }
 
-    if (!applyBulkCategory && !applyBulkTags && !applyBulkBudgetGroup) {
+    if (!applyBulkCategory && !applyBulkTags && !applyBulkBudgetGroup && !applyBulkExclusion) {
       setBulkError('Choose at least one property to update.');
       return;
     }
@@ -208,6 +219,11 @@ export default function TransactionsTable({
                   bulkBudgetGroupId === CREATE_BUDGET_GROUP_VALUE ? bulkBudgetGroupName : null,
               }
             : undefined,
+          budget_exclusion: applyBulkExclusion
+            ? {
+                reason: bulkExclusionValue === INCLUDE_IN_BUDGET_VALUE ? null : bulkExclusionValue,
+              }
+            : undefined,
         }),
       });
       const data = (await response.json().catch(() => ({}))) as {
@@ -235,9 +251,11 @@ export default function TransactionsTable({
       setApplyBulkCategory(false);
       setApplyBulkTags(false);
       setApplyBulkBudgetGroup(false);
+      setApplyBulkExclusion(false);
       setBulkTagIds([]);
       setBulkBudgetGroupId('');
       setBulkBudgetGroupName('');
+      setBulkExclusionValue('internal_transfer');
       setIsBulkSaving(false);
       router.refresh();
     } catch {
@@ -405,6 +423,47 @@ export default function TransactionsTable({
               ) : null}
             </Box>
 
+            <Divider />
+
+            <Box>
+              <FormControlLabel
+                control={
+                  <Checkbox
+                    checked={applyBulkExclusion}
+                    onChange={(event) => setApplyBulkExclusion(event.target.checked)}
+                  />
+                }
+                label="Change budget exclusion"
+              />
+              <Select
+                size="small"
+                fullWidth
+                value={bulkExclusionValue}
+                onChange={(event) =>
+                  setBulkExclusionValue(
+                    event.target.value as
+                      | TransactionBudgetExclusionReason
+                      | typeof INCLUDE_IN_BUDGET_VALUE
+                  )
+                }
+                disabled={!applyBulkExclusion || isBulkSaving}
+              >
+                {TRANSACTION_BUDGET_EXCLUSION_REASONS.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    Exclude · {option.label}
+                  </MenuItem>
+                ))}
+                <Divider />
+                <MenuItem value={INCLUDE_IN_BUDGET_VALUE}>
+                  Include in budget (remove exclusion)
+                </MenuItem>
+              </Select>
+              <Typography variant="caption" color="text.secondary">
+                Excluded transactions stay in the ledger, leave Uncategorized, and are omitted from
+                budget sheets.
+              </Typography>
+            </Box>
+
             {bulkError ? <Alert severity="error">{bulkError}</Alert> : null}
           </Stack>
         </DialogContent>
@@ -445,7 +504,18 @@ export default function TransactionsTable({
                   <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 0.5 }}>
                     {transaction.pending ? <Chip size="small" label="Pending" variant="outlined" /> : null}
                     {transaction.source === 'manual' ? <Chip size="small" label="Manual" variant="outlined" /> : null}
-                    {transaction.credit_card_payment_link || transaction.budget_exclusion ? <Chip size="small" color="secondary" label="CC payment" variant="outlined" /> : null}
+                    {transaction.credit_card_payment_link ? (
+                      <Chip size="small" color="secondary" label="CC payment" variant="outlined" />
+                    ) : transaction.internal_transfer_link ? (
+                      <Chip size="small" color="secondary" label="Internal transfer" variant="outlined" />
+                    ) : transaction.budget_exclusion ? (
+                      <Chip
+                        size="small"
+                        color="secondary"
+                        label={getBudgetExclusionReasonShortLabel(transaction.budget_exclusion.reason)}
+                        variant="outlined"
+                      />
+                    ) : null}
                     {transaction.budget_group ? <Chip size="small" label={transaction.budget_group.name} variant="outlined" /> : null}
                   </Stack>
                   {transaction.notes ? <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>{transaction.notes}</Typography> : null}
@@ -455,7 +525,9 @@ export default function TransactionsTable({
                 <TableCell>
                   {transaction.transaction_split_count > 0 ? <Chip size="small" color="secondary" variant="outlined" label={`${transaction.transaction_split_count} splits`} />
                     : transaction.category_id ? categories.find((category) => category.id === transaction.category_id)?.name ?? 'Category unavailable'
-                    : <Chip size="small" color="warning" variant="outlined" label="Uncategorized" />}
+                    : transaction.credit_card_payment_link || transaction.internal_transfer_link || transaction.budget_exclusion
+                      ? <Chip size="small" variant="outlined" label="Excluded" />
+                      : <Chip size="small" color="warning" variant="outlined" label="Uncategorized" />}
                 </TableCell>
                 <TableCell><Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap>
                   {transaction.transaction_tag_ids.map((id) => <Chip key={id} size="small" variant="outlined" label={tagOptions.find((tag) => tag.id === id)?.name ?? 'Tag unavailable'} />)}
@@ -480,8 +552,8 @@ export default function TransactionsTable({
         <DialogActions>
           <Button onClick={() => setDiscardBulk(false)}>Keep editing</Button>
           <Button color="error" onClick={() => {
-            setDiscardBulk(false); setBulkEditorOpen(false); setApplyBulkCategory(false); setApplyBulkTags(false); setApplyBulkBudgetGroup(false);
-            setBulkCategoryId(''); setBulkTagIds([]); setBulkBudgetGroupId(''); setBulkBudgetGroupName('');
+            setDiscardBulk(false); setBulkEditorOpen(false); setApplyBulkCategory(false); setApplyBulkTags(false); setApplyBulkBudgetGroup(false); setApplyBulkExclusion(false);
+            setBulkCategoryId(''); setBulkTagIds([]); setBulkBudgetGroupId(''); setBulkBudgetGroupName(''); setBulkExclusionValue('internal_transfer');
           }}>Discard changes</Button>
         </DialogActions>
       </Dialog>

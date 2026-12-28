@@ -79,16 +79,28 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ candidates: [] });
   }
 
-  const { data: existingLinks, error: existingLinksError } = await serviceSupabase
-    .from('credit_card_payment_links')
-    .select('id, checking_transaction_id, credit_transaction_id')
-    .eq('household_id', household.id)
-    .or(`checking_transaction_id.eq.${transactionId},credit_transaction_id.eq.${transactionId}`);
+  const [
+    { data: existingLinks, error: existingLinksError },
+    { data: existingTransferLinks, error: existingTransferLinksError },
+  ] = await Promise.all([
+    serviceSupabase
+      .from('credit_card_payment_links')
+      .select('id, checking_transaction_id, credit_transaction_id')
+      .eq('household_id', household.id)
+      .or(`checking_transaction_id.eq.${transactionId},credit_transaction_id.eq.${transactionId}`),
+    serviceSupabase
+      .from('internal_transfer_links')
+      .select('id')
+      .eq('household_id', household.id)
+      .or(`source_transaction_id.eq.${transactionId},destination_transaction_id.eq.${transactionId}`)
+      .limit(1),
+  ]);
 
-  if (existingLinksError) {
-    return NextResponse.json({ error: existingLinksError.message }, { status: 500 });
+  const existingError = existingLinksError ?? existingTransferLinksError;
+  if (existingError) {
+    return NextResponse.json({ error: existingError.message }, { status: 500 });
   }
-  if ((existingLinks ?? []).length > 0) {
+  if ((existingLinks ?? []).length > 0 || (existingTransferLinks ?? []).length > 0) {
     return NextResponse.json({ error: 'This transaction is already linked.' }, { status: 409 });
   }
 
@@ -113,24 +125,44 @@ export async function GET(request: NextRequest) {
     (candidate) => candidate.accounts?.type === expectedCounterpartType
   );
   const candidateIds = candidates.map((candidate) => candidate.id);
-  const { data: candidateLinks, error: candidateLinksError } =
+  const [
+    { data: candidateLinks, error: candidateLinksError },
+    { data: candidateTransferLinks, error: candidateTransferLinksError },
+  ] =
     candidateIds.length > 0
-      ? await serviceSupabase
-          .from('credit_card_payment_links')
-          .select('checking_transaction_id, credit_transaction_id')
-          .eq('household_id', household.id)
-          .or(
-            `checking_transaction_id.in.(${candidateIds.join(',')}),credit_transaction_id.in.(${candidateIds.join(',')})`
-          )
-      : { data: [], error: null };
+      ? await Promise.all([
+          serviceSupabase
+            .from('credit_card_payment_links')
+            .select('checking_transaction_id, credit_transaction_id')
+            .eq('household_id', household.id)
+            .or(
+              `checking_transaction_id.in.(${candidateIds.join(',')}),credit_transaction_id.in.(${candidateIds.join(',')})`
+            ),
+          serviceSupabase
+            .from('internal_transfer_links')
+            .select('source_transaction_id, destination_transaction_id')
+            .eq('household_id', household.id)
+            .or(
+              `source_transaction_id.in.(${candidateIds.join(',')}),destination_transaction_id.in.(${candidateIds.join(',')})`
+            ),
+        ])
+      : [
+          { data: [], error: null },
+          { data: [], error: null },
+        ];
 
-  if (candidateLinksError) {
-    return NextResponse.json({ error: candidateLinksError.message }, { status: 500 });
+  const candidateLookupError = candidateLinksError ?? candidateTransferLinksError;
+  if (candidateLookupError) {
+    return NextResponse.json({ error: candidateLookupError.message }, { status: 500 });
   }
 
-  const alreadyLinkedIds = new Set(
-    (candidateLinks ?? []).flatMap((link) => [link.checking_transaction_id, link.credit_transaction_id])
-  );
+  const alreadyLinkedIds = new Set([
+    ...(candidateLinks ?? []).flatMap((link) => [link.checking_transaction_id, link.credit_transaction_id]),
+    ...(candidateTransferLinks ?? []).flatMap((link) => [
+      link.source_transaction_id,
+      link.destination_transaction_id,
+    ]),
+  ]);
 
   return NextResponse.json({
     candidates: candidates

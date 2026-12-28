@@ -268,7 +268,21 @@ export interface CreditCardPaymentLink {
   created_at: string;
 }
 
-export type TransactionBudgetExclusionReason = 'credit_card_payment';
+export interface InternalTransferLink {
+  id: string;
+  household_id: string;
+  source_transaction_id: string;
+  destination_transaction_id: string;
+  created_by: string;
+  created_at: string;
+}
+
+export type TransactionBudgetExclusionReason =
+  | 'credit_card_payment'
+  | 'internal_transfer'
+  | 'payroll_contribution'
+  | 'account_growth'
+  | 'other';
 
 export interface TransactionBudgetExclusion {
   transaction_id: string;

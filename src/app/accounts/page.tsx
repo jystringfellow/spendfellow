@@ -33,7 +33,6 @@ import SyncTransactionsButton from '@/components/transactions/SyncTransactionsBu
 import {
   ACCOUNT_BALANCE_CATEGORY_OPTIONS,
   getAccountBalanceCategory,
-  getAccountBalanceCategoryLabel,
   inferAccountBalanceCategory,
 } from '@/lib/accountBalanceCategories';
 import { getCurrentHousehold } from '@/lib/households';
@@ -169,7 +168,12 @@ function getAccountWarnings(account: Account): string[] {
     warnings.push('Investment account mapped outside Investments');
   }
 
-  if (account.type === 'depository' && (category === 'ccDebt' || category === 'investments')) {
+  const isHsaAccount = account.subtype?.toLowerCase() === 'hsa';
+
+  if (
+    account.type === 'depository' &&
+    (category === 'ccDebt' || (category === 'investments' && !isHsaAccount))
+  ) {
     warnings.push('Depository account mapped to a non-cash category');
   }
 
@@ -243,10 +247,11 @@ export default async function AccountsPage() {
         display: { xs: 'block', sm: 'table-cell' },
         borderBottom: { xs: 0, sm: '1px solid' }, borderColor: 'divider',
         textAlign: { xs: 'left', sm: 'inherit' },
+        py: { xs: 1, sm: 1.75 },
       },
       '& .MuiTableBody-root .MuiTableCell-root:nth-of-type(2)': {
-        textAlign: { xs: 'left', sm: 'right' }, fontVariantNumeric: 'tabular-nums',
-        '&::before': { content: { xs: '\"Current balance: \"', sm: 'none' }, color: 'text.secondary' },
+        textAlign: { xs: 'left', sm: 'right' }, fontVariantNumeric: 'tabular-nums', fontWeight: 600,
+        '&::before': { content: { xs: '\"Current balance: \"', sm: 'none' }, color: 'text.secondary', fontWeight: 400 },
       },
     }}>
       <Box sx={{ my: 4 }}>
@@ -290,10 +295,6 @@ export default async function AccountsPage() {
                 syncable: Boolean(item && account.is_active && account.source !== 'manual' && account.plaid_account_id && isSpendingAccountType(account.type)) };
             })}>
           <Stack spacing={3}>
-            <Stack direction="row" spacing={1} useFlexGap flexWrap="wrap">
-              <Chip size="small" variant="outlined" label={`${accounts.filter((account) => account.is_active).length} active accounts`} />
-              <Chip size="small" variant="outlined" color="secondary" label={`${activeItems.length} connected institutions`} />
-            </Stack>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: 'repeat(2, 1fr)', lg: 'repeat(4, 1fr)' }, gap: 2 }}>
               {balanceCategorySummaries.map((summary) => (
                 <Paper key={summary.value} sx={{ p: 2.5, borderTop: '3px solid', borderTopColor: summary.value === 'ccDebt' ? 'secondary.main' : 'primary.main' }}>
@@ -325,8 +326,8 @@ export default async function AccountsPage() {
                       <TableHead>
                         <TableRow>
                           <TableCell>Account</TableCell>
-                          <TableCell align="right">Balance</TableCell>
-                          <TableCell>Balance category</TableCell>
+                          <TableCell align="right" sx={{ width: { sm: 160 } }}>Balance</TableCell>
+                          <TableCell sx={{ width: { sm: 220 } }}>Balance category</TableCell>
                         </TableRow>
                       </TableHead>
                       <OrderedAccountRows>
@@ -356,15 +357,30 @@ export default async function AccountsPage() {
                 </Paper>
               ) : null}
 
-              <Box>
-                <Typography variant="h6">Linked institutions</Typography>
-                <Typography variant="body2" color="text.secondary">
-                  Expand an institution to rename accounts or choose where their balances appear. Balance categories save automatically.
-                </Typography>
-              </Box>
-
               {activeItems.length > 0 ? (
-                <LinkedInstitutionCollapseProvider>
+                <LinkedInstitutionCollapseProvider
+                  header={
+                    <Stack spacing={0.5}>
+                      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
+                        <Typography variant="h6">Linked institutions</Typography>
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label={`${accounts.filter((account) => account.is_active).length} active accounts`}
+                        />
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          color="secondary"
+                          label={`${activeItems.length} connected`}
+                        />
+                      </Stack>
+                      <Typography variant="body2" color="text.secondary">
+                        Rename accounts or choose where their balances appear. Balance categories save automatically.
+                      </Typography>
+                    </Stack>
+                  }
+                >
                   <OrderedInstitutions>
                   {activeItems.map((item) => {
                     const institutionName = getInstitutionName(item);
@@ -407,14 +423,13 @@ export default async function AccountsPage() {
                               <TableHead>
                                 <TableRow>
                                   <TableCell>Account</TableCell>
-                                  <TableCell align="right">Balance</TableCell>
-                                  <TableCell>Balance category</TableCell>
+                                  <TableCell align="right" sx={{ width: { sm: 160 } }}>Balance</TableCell>
+                                  <TableCell sx={{ width: { sm: 220 } }}>Balance category</TableCell>
                                 </TableRow>
                               </TableHead>
                               <OrderedAccountRows>
                                 {itemAccounts.map((account) => {
                                   const warnings = getAccountWarnings(account);
-                                  const category = getAccountBalanceCategory(account);
 
                                   return (
                                     <TableRow key={account.id} data-account-id={account.id}>
@@ -443,17 +458,12 @@ export default async function AccountsPage() {
                                         : formatCurrency(account.current_balance_cents, account.currency_code)}
                                     </TableCell>
                                     <TableCell>
-                                      <Stack spacing={0.75}>
-                                        <AccountBalanceCategorySelect
-                                            accountId={account.id}
-                                            value={account.balance_category}
-                                            inferredValue={inferAccountBalanceCategory(account)}
-                                          />
-                                          <Typography variant="caption" color="text.secondary">
-                                            Shows as {getAccountBalanceCategoryLabel(category)}
-                                          </Typography>
-                                        </Stack>
-                                      </TableCell>
+                                      <AccountBalanceCategorySelect
+                                        accountId={account.id}
+                                        value={account.balance_category}
+                                        inferredValue={inferAccountBalanceCategory(account)}
+                                      />
+                                    </TableCell>
                                   </TableRow>
                                 );
                               })}
@@ -514,14 +524,13 @@ export default async function AccountsPage() {
                                 <TableHead>
                                   <TableRow>
                                     <TableCell>Account</TableCell>
-                                    <TableCell align="right">Balance</TableCell>
-                                    <TableCell>Balance category</TableCell>
+                                    <TableCell align="right" sx={{ width: { sm: 160 } }}>Balance</TableCell>
+                                    <TableCell sx={{ width: { sm: 220 } }}>Balance category</TableCell>
                                   </TableRow>
                                 </TableHead>
                                 <OrderedAccountRows>
                                   {itemAccounts.map((account) => {
                                     const warnings = getAccountWarnings(account);
-                                    const category = getAccountBalanceCategory(account);
 
                                     return (
                                       <TableRow key={account.id} data-account-id={account.id}>
@@ -550,16 +559,11 @@ export default async function AccountsPage() {
                                             : formatCurrency(account.current_balance_cents, account.currency_code)}
                                         </TableCell>
                                         <TableCell>
-                                          <Stack spacing={0.75}>
-                                            <AccountBalanceCategorySelect
-                                              accountId={account.id}
-                                              value={account.balance_category}
-                                              inferredValue={inferAccountBalanceCategory(account)}
-                                            />
-                                            <Typography variant="caption" color="text.secondary">
-                                              Shows as {getAccountBalanceCategoryLabel(category)}
-                                            </Typography>
-                                          </Stack>
+                                          <AccountBalanceCategorySelect
+                                            accountId={account.id}
+                                            value={account.balance_category}
+                                            inferredValue={inferAccountBalanceCategory(account)}
+                                          />
                                         </TableCell>
                                       </TableRow>
                                     );
@@ -592,8 +596,8 @@ export default async function AccountsPage() {
                             <TableHead>
                               <TableRow>
                                 <TableCell>Account</TableCell>
-                                <TableCell align="right">Balance</TableCell>
-                                <TableCell>Balance category</TableCell>
+                                <TableCell align="right" sx={{ width: { sm: 160 } }}>Balance</TableCell>
+                                <TableCell sx={{ width: { sm: 220 } }}>Balance category</TableCell>
                               </TableRow>
                             </TableHead>
                             <OrderedAccountRows>
