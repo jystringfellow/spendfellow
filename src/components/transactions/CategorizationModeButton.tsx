@@ -13,8 +13,6 @@ import {
   DialogTitle,
   Divider,
   LinearProgress,
-  MenuItem,
-  Select,
   Stack,
   TextField,
   Typography,
@@ -33,6 +31,7 @@ import { formatCurrency, parseCurrencyToCents } from '@/lib/money';
 import { inferDefaultBudgetExclusionReason } from '@/lib/transactionLedger';
 import type { BudgetTransactionGroup, Category, Tag } from '@/types/database';
 import TagAutocomplete from './TagAutocomplete';
+import BudgetGroupPicker from './BudgetGroupPicker';
 import CategoryPicker from './CategoryPicker';
 import CreditCardPaymentLinkButton from './CreditCardPaymentLinkButton';
 import FunMoneyAllocationButton from './FunMoneyAllocationButton';
@@ -63,8 +62,6 @@ interface Draft {
   isSplit: boolean;
   splits: SplitDraft[];
 }
-
-const CREATE_BUDGET_GROUP_VALUE = '__create_budget_group__';
 
 interface SplitDraft {
   amount: string;
@@ -460,11 +457,6 @@ export default function CategorizationModeButton({
       return;
     }
 
-    if (draft.budgetGroupId === CREATE_BUDGET_GROUP_VALUE && !draft.budgetGroupName.trim()) {
-      setError('Enter a name for the new budget group.');
-      return;
-    }
-
     let splitPayload:
       | Array<{
           amount_cents: number;
@@ -514,12 +506,11 @@ export default function CategorizationModeButton({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          budget_group_id:
-            draft.budgetGroupId && draft.budgetGroupId !== CREATE_BUDGET_GROUP_VALUE
-              ? draft.budgetGroupId
-              : null,
+          budget_group_id: draft.budgetGroupId || null,
           budget_group_name:
-            draft.budgetGroupId === CREATE_BUDGET_GROUP_VALUE ? draft.budgetGroupName : null,
+            !draft.budgetGroupId && draft.budgetGroupName.trim()
+              ? draft.budgetGroupName.trim()
+              : null,
           category_id: draft.isSplit ? null : draft.categoryId || null,
           notes: draft.isSplit ? null : draft.notes,
           tag_ids: draft.isSplit ? [] : draft.tagIds,
@@ -1041,6 +1032,29 @@ export default function CategorizationModeButton({
                       ) : null}
                     </Box>
 
+                    <Box>
+                      <BudgetGroupPicker
+                        groups={budgetGroupOptions}
+                        groupId={draft.budgetGroupId}
+                        newGroupName={draft.budgetGroupName}
+                        onChange={({ groupId, newGroupName }) =>
+                          setDraft((current) => ({
+                            ...current,
+                            budgetGroupId: groupId,
+                            budgetGroupName: newGroupName,
+                          }))
+                        }
+                        onEnterWhenClosed={() => {
+                          if (draft.categoryId) {
+                            void saveAndNext(!initialTransaction);
+                          }
+                        }}
+                      />
+                      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 0.5 }}>
+                        Linked transactions share one cell in the monthly budget.
+                      </Typography>
+                    </Box>
+
                     <TagAutocomplete
                       tags={tagOptions}
                       selectedTagIds={draft.tagIds}
@@ -1064,52 +1078,6 @@ export default function CategorizationModeButton({
                       onChange={(event) => setDraft((current) => ({ ...current, notes: event.target.value }))}
                       placeholder="Note"
                     />
-
-                    <Box>
-                      <Select
-                        size="small"
-                        fullWidth
-                        displayEmpty
-                        inputProps={{ 'aria-label': 'Budget group' }}
-                        value={draft.budgetGroupId}
-                        onChange={(event) =>
-                          setDraft((current) => ({
-                            ...current,
-                            budgetGroupId: event.target.value,
-                            budgetGroupName:
-                              event.target.value === CREATE_BUDGET_GROUP_VALUE
-                                ? current.budgetGroupName
-                                : '',
-                          }))
-                        }
-                      >
-                        <MenuItem value="">No budget group</MenuItem>
-                        {budgetGroupOptions.map((group) => (
-                          <MenuItem key={group.id} value={group.id}>
-                            {group.name}
-                          </MenuItem>
-                        ))}
-                        <Divider />
-                        <MenuItem value={CREATE_BUDGET_GROUP_VALUE}>Create a new budget group…</MenuItem>
-                      </Select>
-                      <Typography variant="caption" color="text.secondary">
-                        Linked transactions share one cell in the monthly budget.
-                      </Typography>
-                    </Box>
-
-                    {draft.budgetGroupId === CREATE_BUDGET_GROUP_VALUE ? (
-                      <TextField
-                        size="small"
-                        fullWidth
-                        autoFocus
-                        label="New budget group name"
-                        value={draft.budgetGroupName}
-                        onChange={(event) =>
-                          setDraft((current) => ({ ...current, budgetGroupName: event.target.value }))
-                        }
-                        inputProps={{ maxLength: 80 }}
-                      />
-                    ) : null}
 
                     <Button variant="outlined" onClick={() => setDraft((current) => startSplitDraft(current, currentTransaction.amount_cents))}>
                       Split transaction

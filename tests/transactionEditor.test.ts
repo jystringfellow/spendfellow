@@ -340,6 +340,62 @@ test('categorization pre-fills high-confidence suggestions for one-Enter confirm
   assert.equal(mixedInput.value, 'Rent');
 });
 
+test('budget group picker supports typing to filter existing groups and creating a new group inline', async () => {
+  const CategorizationModeButton = (await import('../src/components/transactions/CategorizationModeButton')).default;
+  testing.render(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(
+        ThemeProvider,
+        { theme: createAppTheme('dark') },
+        createElement(CategorizationModeButton, {
+          transactions: [
+            transaction('TripExpense', { category_id: 'groceries' }),
+            transaction('NewGroupExpense', { category_id: 'groceries' }),
+          ],
+          categories,
+          tags: [],
+          budgetGroups: [
+            { id: 'group-trip', name: 'Spring Trip' },
+            { id: 'group-home', name: 'Home Project' },
+          ],
+        })
+      )
+    )
+  );
+  const user = userEvent.setup();
+  await user.click(testing.screen.getByRole('button', { name: 'Categorize uncategorized (2)' }));
+
+  const groupInput = testing.screen.getByRole('combobox', { name: 'Budget group' }) as HTMLInputElement;
+  assert.equal(groupInput.value, '');
+
+  // Type to match an existing budget group, Enter to select, Enter again to save & advance.
+  await user.type(groupInput, 'spr');
+  await testing.waitFor(() => assert.ok(testing.screen.getByRole('option', { name: 'Spring Trip' })));
+  await user.keyboard('{Enter}');
+  assert.equal(groupInput.value, 'Spring Trip');
+  assert.equal(requests.length, 0);
+
+  await user.keyboard('{Enter}');
+  await testing.waitFor(() => assert.equal(requests[0]?.url, '/api/transactions/TripExpense'));
+  assert.equal(requests[0]?.body.budget_group_id, 'group-trip');
+  assert.equal(requests[0]?.body.budget_group_name, null);
+
+  // On the next transaction, type a brand-new budget group and create it inline.
+  await testing.waitFor(() => assert.ok(testing.screen.getByText('NewGroupExpense', { exact: true })));
+  const nextGroupInput = testing.screen.getByRole('combobox', { name: 'Budget group' }) as HTMLInputElement;
+  await user.type(nextGroupInput, 'Summer Roadtrip');
+  await testing.waitFor(() => assert.ok(testing.screen.getByText('Create “Summer Roadtrip”')));
+  await user.click(testing.screen.getByText('Create “Summer Roadtrip”'));
+  assert.equal(nextGroupInput.value, 'Summer Roadtrip');
+
+  await user.click(testing.screen.getByRole('button', { name: 'Save and next' }));
+  await testing.waitFor(() => assert.equal(requests[1]?.url, '/api/transactions/NewGroupExpense'));
+  assert.equal(requests[1]?.body.budget_group_id, null);
+  assert.equal(requests[1]?.body.budget_group_name, 'Summer Roadtrip');
+});
+
 test('single-row editor puts exclusion front and center with inferred reason and keeps bank-transfer linking optional', async () => {
   const { user } = renderTable([
     transaction('Deposit', {
