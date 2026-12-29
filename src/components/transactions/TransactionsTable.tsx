@@ -23,7 +23,6 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  TextField,
   Typography,
 } from '@mui/material';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
@@ -40,6 +39,7 @@ import {
   type FunMoneyAllocationSummary,
 } from './FunMoneyAllocationButton';
 import { type ManualTransactionAccountOption } from './ManualTransactionDialog';
+import BudgetGroupPicker from './BudgetGroupPicker';
 import CategoryPicker from './CategoryPicker';
 import type {
   BudgetTransactionGroup,
@@ -50,7 +50,6 @@ import type {
   TransactionBudgetExclusionReason,
 } from '@/types/database';
 
-const CREATE_BUDGET_GROUP_VALUE = '__create_budget_group__';
 const INCLUDE_IN_BUDGET_VALUE = '__include_in_budget__';
 
 export interface EditableTransactionRow extends Transaction {
@@ -192,14 +191,6 @@ export default function TransactionsTable({
       setBulkError('Choose at least one tag.');
       return;
     }
-    if (
-      applyBulkBudgetGroup &&
-      bulkBudgetGroupId === CREATE_BUDGET_GROUP_VALUE &&
-      !bulkBudgetGroupName.trim()
-    ) {
-      setBulkError('Enter a name for the new budget group.');
-      return;
-    }
 
     setIsBulkSaving(true);
     setBulkError(null);
@@ -214,12 +205,11 @@ export default function TransactionsTable({
           tags: applyBulkTags ? { mode: bulkTagMode, tag_ids: bulkTagIds } : undefined,
           budget_group: applyBulkBudgetGroup
             ? {
-                group_id:
-                  bulkBudgetGroupId && bulkBudgetGroupId !== CREATE_BUDGET_GROUP_VALUE
-                    ? bulkBudgetGroupId
-                    : null,
+                group_id: bulkBudgetGroupId || null,
                 group_name:
-                  bulkBudgetGroupId === CREATE_BUDGET_GROUP_VALUE ? bulkBudgetGroupName : null,
+                  !bulkBudgetGroupId && bulkBudgetGroupName.trim()
+                    ? bulkBudgetGroupName.trim()
+                    : null,
               }
             : undefined,
           budget_exclusion: applyBulkExclusion
@@ -390,40 +380,18 @@ export default function TransactionsTable({
                 }
                 label="Change budget group"
               />
-              <Select
-                size="small"
-                fullWidth
-                displayEmpty
-                value={bulkBudgetGroupId}
-                onChange={(event) => {
-                  setBulkBudgetGroupId(event.target.value);
-                  if (event.target.value !== CREATE_BUDGET_GROUP_VALUE) {
-                    setBulkBudgetGroupName('');
-                  }
+              <BudgetGroupPicker
+                groups={budgetGroupOptions}
+                groupId={bulkBudgetGroupId}
+                newGroupName={bulkBudgetGroupName}
+                onChange={({ groupId, newGroupName }) => {
+                  setBulkBudgetGroupId(groupId);
+                  setBulkBudgetGroupName(newGroupName);
                 }}
+                label="Bulk budget group"
+                placeholder="Remove budget group (or type to search/create…)"
                 disabled={!applyBulkBudgetGroup || isBulkSaving}
-              >
-                <MenuItem value="">Remove budget group</MenuItem>
-                {budgetGroupOptions.map((group) => (
-                  <MenuItem key={group.id} value={group.id}>
-                    {group.name}
-                  </MenuItem>
-                ))}
-                <Divider />
-                <MenuItem value={CREATE_BUDGET_GROUP_VALUE}>Create a new budget group…</MenuItem>
-              </Select>
-              {applyBulkBudgetGroup && bulkBudgetGroupId === CREATE_BUDGET_GROUP_VALUE ? (
-                <TextField
-                  size="small"
-                  fullWidth
-                  label="New group name"
-                  value={bulkBudgetGroupName}
-                  onChange={(event) => setBulkBudgetGroupName(event.target.value)}
-                  inputProps={{ maxLength: 80 }}
-                  disabled={isBulkSaving}
-                  sx={{ mt: 1 }}
-                />
-              ) : null}
+              />
             </Box>
 
             <Divider />
