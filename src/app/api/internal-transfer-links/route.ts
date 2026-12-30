@@ -81,6 +81,7 @@ export async function GET(request: NextRequest) {
   const [
     { data: existingTransferLinks, error: existingTransferLinksError },
     { data: existingCcLinks, error: existingCcLinksError },
+    { data: existingPassThroughLinks, error: existingPassThroughLinksError },
   ] = await Promise.all([
     serviceSupabase
       .from('internal_transfer_links')
@@ -94,13 +95,24 @@ export async function GET(request: NextRequest) {
       .eq('household_id', household.id)
       .or(`checking_transaction_id.eq.${transactionId},credit_transaction_id.eq.${transactionId}`)
       .limit(1),
+    serviceSupabase
+      .from('pass_through_payment_links')
+      .select('id')
+      .eq('household_id', household.id)
+      .or(`primary_transaction_id.eq.${transactionId},funding_transaction_id.eq.${transactionId}`)
+      .limit(1),
   ]);
 
-  const existingError = existingTransferLinksError ?? existingCcLinksError;
+  const existingError =
+    existingTransferLinksError ?? existingCcLinksError ?? existingPassThroughLinksError;
   if (existingError) {
     return NextResponse.json({ error: existingError.message }, { status: 500 });
   }
-  if ((existingTransferLinks ?? []).length > 0 || (existingCcLinks ?? []).length > 0) {
+  if (
+    (existingTransferLinks ?? []).length > 0 ||
+    (existingCcLinks ?? []).length > 0 ||
+    (existingPassThroughLinks ?? []).length > 0
+  ) {
     return NextResponse.json({ error: 'This transaction is already linked.' }, { status: 409 });
   }
 
@@ -128,6 +140,7 @@ export async function GET(request: NextRequest) {
   const [
     { data: candidateTransferLinks, error: candidateTransferLinksError },
     { data: candidateCcLinks, error: candidateCcLinksError },
+    { data: candidatePassThroughLinks, error: candidatePassThroughLinksError },
   ] =
     candidateIds.length > 0
       ? await Promise.all([
@@ -145,13 +158,22 @@ export async function GET(request: NextRequest) {
             .or(
               `checking_transaction_id.in.(${candidateIds.join(',')}),credit_transaction_id.in.(${candidateIds.join(',')})`
             ),
+          serviceSupabase
+            .from('pass_through_payment_links')
+            .select('primary_transaction_id, funding_transaction_id')
+            .eq('household_id', household.id)
+            .or(
+              `primary_transaction_id.in.(${candidateIds.join(',')}),funding_transaction_id.in.(${candidateIds.join(',')})`
+            ),
         ])
       : [
           { data: [], error: null },
           { data: [], error: null },
+          { data: [], error: null },
         ];
 
-  const candidateLinksError = candidateTransferLinksError ?? candidateCcLinksError;
+  const candidateLinksError =
+    candidateTransferLinksError ?? candidateCcLinksError ?? candidatePassThroughLinksError;
   if (candidateLinksError) {
     return NextResponse.json({ error: candidateLinksError.message }, { status: 500 });
   }
@@ -164,6 +186,10 @@ export async function GET(request: NextRequest) {
     ...(candidateCcLinks ?? []).flatMap((link) => [
       link.checking_transaction_id,
       link.credit_transaction_id,
+    ]),
+    ...(candidatePassThroughLinks ?? []).flatMap((link) => [
+      link.primary_transaction_id,
+      link.funding_transaction_id,
     ]),
   ]);
 

@@ -11,9 +11,13 @@ import {
 import Link from '@/components/common/Link';
 import TransactionFilters from '@/components/transactions/TransactionFilters';
 import CategorizationModeButton from '@/components/transactions/CategorizationModeButton';
+import PotentialLinksButton from '@/components/transactions/PotentialLinksButton';
 import TransactionsTable, { AmazonTransactionMatch, EditableTransactionRow } from '@/components/transactions/TransactionsTable';
 import ManualTransactionDialog, { type ManualTransactionAccountOption } from '@/components/transactions/ManualTransactionDialog';
-import type { CreditCardPaymentLinkSummary } from '@/components/transactions/CreditCardPaymentLinkButton';
+import type {
+  CreditCardPaymentLinkSummary,
+  PassThroughLinkSummary,
+} from '@/components/transactions/CreditCardPaymentLinkButton';
 import type { FunMoneyAllocationSummary } from '@/components/transactions/FunMoneyAllocationButton';
 import { getCurrentHousehold } from '@/lib/households';
 import { matchAmazonPaymentsToTransactions } from '@/lib/amazonTransactionMatching';
@@ -22,6 +26,10 @@ import {
   type CategorySuggestionSummary,
   type HistoricalCategorizedTransaction,
 } from '@/lib/categorySuggestions';
+import {
+  findPotentialTransactionLinks,
+  type PotentialLinkTransaction,
+} from '@/lib/potentialLinks';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
 import type {
   AmazonOrder,
@@ -363,30 +371,63 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       allocation,
     ]);
   });
-  const [{ data: paymentLinkRows }, { data: transferLinkRows }, { data: budgetExclusionRows }] =
-    household && loadedTransactionIds.length > 0
-      ? await Promise.all([
-          supabase
-            .from('credit_card_payment_links')
-            .select('id, checking_transaction_id, credit_transaction_id')
-            .eq('household_id', household.id)
-            .or(
-              `checking_transaction_id.in.(${loadedTransactionIds.join(',')}),credit_transaction_id.in.(${loadedTransactionIds.join(',')})`
-            ),
-          supabase
-            .from('internal_transfer_links')
-            .select('id, source_transaction_id, destination_transaction_id')
-            .eq('household_id', household.id)
-            .or(
-              `source_transaction_id.in.(${loadedTransactionIds.join(',')}),destination_transaction_id.in.(${loadedTransactionIds.join(',')})`
-            ),
-          supabase
-            .from('transaction_budget_exclusions')
-            .select('transaction_id, household_id, reason, created_by, created_at')
-            .eq('household_id', household.id)
-            .in('transaction_id', loadedTransactionIds),
-        ])
-      : [{ data: [] }, { data: [] }, { data: [] }];
+  const [
+    { data: paymentLinkRows },
+    { data: transferLinkRows },
+    { data: passThroughLinkRows },
+    { data: budgetExclusionRows },
+    { data: recentUnexcludedRows },
+    { data: allPassThroughPrimaryRows },
+  ] = household
+    ? await Promise.all([
+        loadedTransactionIds.length > 0
+          ? supabase
+              .from('credit_card_payment_links')
+              .select('id, checking_transaction_id, credit_transaction_id')
+              .eq('household_id', household.id)
+              .or(
+                `checking_transaction_id.in.(${loadedTransactionIds.join(',')}),credit_transaction_id.in.(${loadedTransactionIds.join(',')})`
+              )
+          : Promise.resolve({ data: [] }),
+        loadedTransactionIds.length > 0
+          ? supabase
+              .from('internal_transfer_links')
+              .select('id, source_transaction_id, destination_transaction_id')
+              .eq('household_id', household.id)
+              .or(
+                `source_transaction_id.in.(${loadedTransactionIds.join(',')}),destination_transaction_id.in.(${loadedTransactionIds.join(',')})`
+              )
+          : Promise.resolve({ data: [] }),
+        loadedTransactionIds.length > 0
+          ? supabase
+              .from('pass_through_payment_links')
+              .select('id, primary_transaction_id, funding_transaction_id')
+              .eq('household_id', household.id)
+              .or(
+                `primary_transaction_id.in.(${loadedTransactionIds.join(',')}),funding_transaction_id.in.(${loadedTransactionIds.join(',')})`
+              )
+          : Promise.resolve({ data: [] }),
+        loadedTransactionIds.length > 0
+          ? supabase
+              .from('transaction_budget_exclusions')
+              .select('transaction_id, household_id, reason, created_by, created_at')
+              .eq('household_id', household.id)
+              .in('transaction_id', loadedTransactionIds)
+          : Promise.resolve({ data: [] }),
+        supabase
+          .from('transactions_with_budget_status')
+          .select('id, account_id, account_name, account_type, date, amount_cents, merchant_name, description, category_id, pending')
+          .eq('household_id', household.id)
+          .eq('pending', false)
+          .eq('is_budget_excluded', false)
+          .order('date', { ascending: false })
+          .limit(2000),
+        supabase
+          .from('pass_through_payment_links')
+          .select('primary_transaction_id')
+          .eq('household_id', household.id),
+      ])
+    : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }];
   const paymentLinks = (paymentLinkRows ?? []) as Array<{
     id: string;
     checking_transaction_id: string;
@@ -397,12 +438,21 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     source_transaction_id: string;
     destination_transaction_id: string;
   }>;
+  const passThroughLinks = (passThroughLinkRows ?? []) as Array<{
+    id: string;
+    primary_transaction_id: string;
+    funding_transaction_id: string;
+  }>;
   const linkedTransactionIds = Array.from(
     new Set([
       ...paymentLinks.flatMap((link) => [link.checking_transaction_id, link.credit_transaction_id]),
       ...transferLinks.flatMap((link) => [
         link.source_transaction_id,
         link.destination_transaction_id,
+      ]),
+      ...passThroughLinks.flatMap((link) => [
+        link.primary_transaction_id,
+        link.funding_transaction_id,
       ]),
     ])
   );
@@ -426,6 +476,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
   );
   const paymentLinkByTransactionId = new Map<string, CreditCardPaymentLinkSummary>();
   const transferLinkByTransactionId = new Map<string, CreditCardPaymentLinkSummary>();
+  const passThroughLinkByTransactionId = new Map<string, PassThroughLinkSummary>();
   const budgetExclusionByTransactionId = new Map(
     ((budgetExclusionRows ?? []) as TransactionBudgetExclusion[]).map((exclusion) => [
       exclusion.transaction_id,
@@ -476,11 +527,83 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       },
     });
   });
+  passThroughLinks.forEach((link) => {
+    const primaryTransaction = linkedTransactionById.get(link.primary_transaction_id);
+    const fundingTransaction = linkedTransactionById.get(link.funding_transaction_id);
+    if (!primaryTransaction || !fundingTransaction) {
+      return;
+    }
+
+    passThroughLinkByTransactionId.set(link.primary_transaction_id, {
+      id: link.id,
+      role: 'primary',
+      counterpart: {
+        ...fundingTransaction,
+        account_name: fundingTransaction.accounts?.name ?? 'Unknown account',
+      },
+    });
+    passThroughLinkByTransactionId.set(link.funding_transaction_id, {
+      id: link.id,
+      role: 'funding',
+      counterpart: {
+        ...primaryTransaction,
+        account_name: primaryTransaction.accounts?.name ?? 'Unknown account',
+      },
+    });
+  });
+
+  const categoryNameById = new Map(categories.map((category) => [category.id, category.name]));
+  const alreadyLinkedPassThroughPrimaryIds = new Set(
+    ((allPassThroughPrimaryRows ?? []) as Array<{ primary_transaction_id: string }>).map(
+      (row) => row.primary_transaction_id
+    )
+  );
+  const potentialLinks = findPotentialTransactionLinks(
+    (
+      (recentUnexcludedRows ?? []) as Array<{
+        id: string;
+        account_id: string;
+        account_name: string | null;
+        account_type: string | null;
+        date: string;
+        amount_cents: number;
+        merchant_name: string | null;
+        description: string;
+        category_id: string | null;
+        pending: boolean;
+      }>
+    )
+      .filter((row) => !alreadyLinkedPassThroughPrimaryIds.has(row.id))
+      .map((row) => ({
+        id: row.id,
+        account_id: row.account_id,
+        account_name: row.account_name ?? 'Unknown account',
+        account_type: row.account_type ?? '',
+        date: row.date,
+        amount_cents: row.amount_cents,
+        merchant_name: row.merchant_name,
+        description: row.description,
+        category_id: row.category_id,
+        category_name: row.category_id ? categoryNameById.get(row.category_id) ?? null : null,
+        pending: row.pending,
+      }))
+  );
+  const passThroughMatchByTransactionId = new Map<string, PotentialLinkTransaction>();
+  potentialLinks.forEach((pair) => {
+    if (pair.kind !== 'pass_through_payment') {
+      return;
+    }
+    passThroughMatchByTransactionId.set(pair.primary.id, pair.secondary);
+    passThroughMatchByTransactionId.set(pair.secondary.id, pair.primary);
+  });
+
   const transactionsWithPaymentMetadata = transactions.map((transaction) => ({
     ...transaction,
     budget_group: budgetGroupById.get(budgetGroupIdByTransactionId.get(transaction.id) ?? '') ?? null,
     credit_card_payment_link: paymentLinkByTransactionId.get(transaction.id) ?? null,
     internal_transfer_link: transferLinkByTransactionId.get(transaction.id) ?? null,
+    pass_through_link: passThroughLinkByTransactionId.get(transaction.id) ?? null,
+    pass_through_match: passThroughMatchByTransactionId.get(transaction.id) ?? null,
     budget_exclusion: budgetExclusionByTransactionId.get(transaction.id) ?? null,
     fun_money_allocations: funMoneyAllocationsByTransactionId.get(transaction.id) ?? [],
   }));
@@ -490,6 +613,8 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       budget_group: budgetGroupById.get(budgetGroupIdByTransactionId.get(transaction.id) ?? '') ?? null,
       credit_card_payment_link: paymentLinkByTransactionId.get(transaction.id) ?? null,
       internal_transfer_link: transferLinkByTransactionId.get(transaction.id) ?? null,
+      pass_through_link: passThroughLinkByTransactionId.get(transaction.id) ?? null,
+      pass_through_match: passThroughMatchByTransactionId.get(transaction.id) ?? null,
       budget_exclusion: budgetExclusionByTransactionId.get(transaction.id) ?? null,
       fun_money_allocations: funMoneyAllocationsByTransactionId.get(transaction.id) ?? [],
     }))
@@ -497,6 +622,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       (transaction) =>
         !paymentLinkByTransactionId.has(transaction.id) &&
         !transferLinkByTransactionId.has(transaction.id) &&
+        passThroughLinkByTransactionId.get(transaction.id)?.role !== 'funding' &&
         !budgetExclusionByTransactionId.has(transaction.id)
     );
 
@@ -580,6 +706,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
             transaction.transaction_split_count === 0 &&
             !transaction.credit_card_payment_link &&
             !transaction.internal_transfer_link &&
+            transaction.pass_through_link?.role !== 'funding' &&
             !transaction.budget_exclusion
         ),
       ].map((transaction) => [transaction.id, transaction])
@@ -623,8 +750,9 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
             </Typography>
           </Box>
           {household ? (
-            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ xs: 'stretch', sm: 'flex-start' }}>
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ xs: 'stretch', sm: 'flex-start' }} flexWrap="wrap" useFlexGap>
               <ManualTransactionDialog accounts={accountOptions} categories={categories} />
+              <PotentialLinksButton pairs={potentialLinks} />
               <CategorizationModeButton
                 transactions={uncategorizedTransactionsWithAmazonMatches}
                 categories={categories}

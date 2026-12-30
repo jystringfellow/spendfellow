@@ -193,6 +193,32 @@ export function getInternalTransferRoles(
   };
 }
 
+export interface PassThroughTransactionShape {
+  id: string;
+  accountId: string;
+  amountCents: number;
+  pending?: boolean;
+}
+
+export function isPassThroughTransaction(
+  transaction: Pick<PassThroughTransactionShape, 'amountCents' | 'pending'>
+): boolean {
+  return !transaction.pending && transaction.amountCents !== 0;
+}
+
+export function isValidPassThroughPair(
+  primary: PassThroughTransactionShape,
+  funding: PassThroughTransactionShape
+): boolean {
+  return (
+    isPassThroughTransaction(primary) &&
+    isPassThroughTransaction(funding) &&
+    primary.id !== funding.id &&
+    primary.accountId !== funding.accountId &&
+    primary.amountCents === funding.amountCents
+  );
+}
+
 export function addDaysToIsoDate(date: string, days: number): string {
   const parsed = new Date(`${date}T00:00:00Z`);
   parsed.setUTCDate(parsed.getUTCDate() + days);

@@ -76,7 +76,7 @@ export async function PATCH(request: NextRequest, { params: paramsPromise }: Rou
     return NextResponse.json({ error: 'Category not found.' }, { status: 400 });
   }
 
-  const [ccLinksResult, transferLinksResult, splitsResult] = await Promise.all([
+  const [ccLinksResult, transferLinksResult, passThroughLinksResult, splitsResult] = await Promise.all([
     serviceSupabase
       .from('credit_card_payment_links')
       .select('id')
@@ -89,11 +89,25 @@ export async function PATCH(request: NextRequest, { params: paramsPromise }: Rou
       .eq('household_id', household.id)
       .or(`source_transaction_id.eq.${params.transactionId},destination_transaction_id.eq.${params.transactionId}`)
       .limit(1),
+    serviceSupabase
+      .from('pass_through_payment_links')
+      .select('id')
+      .eq('household_id', household.id)
+      .or(`primary_transaction_id.eq.${params.transactionId},funding_transaction_id.eq.${params.transactionId}`)
+      .limit(1),
     serviceSupabase.from('transaction_splits').select('id').eq('transaction_id', params.transactionId).limit(1),
   ]);
-  const dependencyError = ccLinksResult.error ?? transferLinksResult.error ?? splitsResult.error;
+  const dependencyError =
+    ccLinksResult.error ??
+    transferLinksResult.error ??
+    passThroughLinksResult.error ??
+    splitsResult.error;
   if (dependencyError) return NextResponse.json({ error: dependencyError.message }, { status: 500 });
-  if ((ccLinksResult.data ?? []).length > 0 || (transferLinksResult.data ?? []).length > 0) {
+  if (
+    (ccLinksResult.data ?? []).length > 0 ||
+    (transferLinksResult.data ?? []).length > 0 ||
+    (passThroughLinksResult.data ?? []).length > 0
+  ) {
     return NextResponse.json({ error: 'Unlink this payment or transfer before editing it.' }, { status: 409 });
   }
   if ((splitsResult.data ?? []).length > 0 && payload.amount_cents !== transactionResult.data.amount_cents) {
@@ -139,7 +153,7 @@ export async function DELETE(_request: Request, { params: paramsPromise }: Route
     return NextResponse.json({ error: 'Manual transaction not found.' }, { status: 404 });
   }
 
-  const [ccLinksResult, transferLinksResult] = await Promise.all([
+  const [ccLinksResult, transferLinksResult, passThroughLinksResult] = await Promise.all([
     serviceSupabase
       .from('credit_card_payment_links')
       .select('id')
@@ -152,10 +166,21 @@ export async function DELETE(_request: Request, { params: paramsPromise }: Route
       .eq('household_id', household.id)
       .or(`source_transaction_id.eq.${params.transactionId},destination_transaction_id.eq.${params.transactionId}`)
       .limit(1),
+    serviceSupabase
+      .from('pass_through_payment_links')
+      .select('id')
+      .eq('household_id', household.id)
+      .or(`primary_transaction_id.eq.${params.transactionId},funding_transaction_id.eq.${params.transactionId}`)
+      .limit(1),
   ]);
-  const linksError = ccLinksResult.error ?? transferLinksResult.error;
+  const linksError =
+    ccLinksResult.error ?? transferLinksResult.error ?? passThroughLinksResult.error;
   if (linksError) return NextResponse.json({ error: linksError.message }, { status: 500 });
-  if ((ccLinksResult.data ?? []).length > 0 || (transferLinksResult.data ?? []).length > 0) {
+  if (
+    (ccLinksResult.data ?? []).length > 0 ||
+    (transferLinksResult.data ?? []).length > 0 ||
+    (passThroughLinksResult.data ?? []).length > 0
+  ) {
     return NextResponse.json({ error: 'Unlink this payment or transfer before deleting it.' }, { status: 409 });
   }
 
