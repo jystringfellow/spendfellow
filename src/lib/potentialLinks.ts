@@ -5,6 +5,8 @@ export interface PotentialLinkTransaction {
   account_id: string;
   account_name: string;
   account_type: string;
+  account_official_name?: string | null;
+  account_institution_name?: string | null;
   date: string;
   amount_cents: number;
   merchant_name: string | null;
@@ -27,8 +29,42 @@ export interface PotentialLinkPair {
   secondary: PotentialLinkTransaction;
 }
 
-const PASS_THROUGH_WALLET_PATTERN = /\b(venmo|paypal|cash\s*app|zelle|apple\s*cash)\b/i;
-const PASS_THROUGH_MAX_DAYS = 7;
+const PASS_THROUGH_PROVIDERS: Array<{ id: string; pattern: RegExp }> = [
+  { id: 'venmo', pattern: /\bvenmo\b/i },
+  { id: 'paypal', pattern: /\bpaypal\b/i },
+  { id: 'cashapp', pattern: /\bcash\s*app\b|\bsqc\*/i },
+  { id: 'zelle', pattern: /\bzelle\b/i },
+  { id: 'apple_cash', pattern: /\bapple\s*cash\b/i },
+  { id: 'klarna', pattern: /\bklarna\b/i },
+  { id: 'affirm', pattern: /\baffirm\b/i },
+  { id: 'afterpay', pattern: /\bafterpay\b/i },
+];
+const CC_PAYMENT_CUE_PATTERN =
+  /\b(payment|pymt|pmt|autopay|auto[\s-]?pay|epay|bill\s*pay|thank\s*you|credit\s*c(ar)?d|card\s*svcs?|online\s*pmt|ach\s*debit|crd\s*pmt)\b/i;
+const GENERIC_ACCOUNT_TOKENS = new Set([
+  'the',
+  'and',
+  'for',
+  'bank',
+  'card',
+  'credit',
+  'debit',
+  'account',
+  'checking',
+  'savings',
+  'online',
+  'shopping',
+  'rewards',
+  'cash',
+  'visa',
+  'mastercard',
+  'signature',
+  'platinum',
+  'preferred',
+  'personal',
+  'business',
+]);
+const PASS_THROUGH_MAX_DAYS = 4;
 const CC_PAYMENT_MAX_DAYS = 14;
 
 function isoDateToDays(isoDate: string): number {
@@ -39,30 +75,104 @@ function dayDiff(firstDate: string, secondDate: string): number {
   return Math.abs(isoDateToDays(firstDate) - isoDateToDays(secondDate));
 }
 
-function looksLikePassThroughFundingLeg(transaction: PotentialLinkTransaction): boolean {
-  const label = `${transaction.merchant_name ?? ''} ${transaction.description}`.trim();
-  return PASS_THROUGH_WALLET_PATTERN.test(label);
+function getTransactionText(transaction: PotentialLinkTransaction): string {
+  return `${transaction.merchant_name ?? ''} ${transaction.description}`.trim();
 }
 
-function choosePrimaryAndFunding(
+function getAccountText(transaction: PotentialLinkTransaction): string {
+  return `${transaction.account_institution_name ?? ''} ${transaction.account_official_name ?? ''} ${transaction.account_name}`.trim();
+}
+
+function getMentionedPassThroughProvider(transaction: PotentialLinkTransaction): string | null {
+  const label = getTransactionText(transaction);
+  const match = PASS_THROUGH_PROVIDERS.find((provider) => provider.pattern.test(label));
+  return match?.id ?? null;
+}
+
+function getAccountPassThroughProvider(transaction: PotentialLinkTransaction): string | null {
+  const label = getAccountText(transaction);
+  const match = PASS_THROUGH_PROVIDERS.find((provider) => provider.pattern.test(label));
+  return match?.id ?? null;
+}
+
+function matchPassThroughOrientation(
+  candidatePrimary: PotentialLinkTransaction,
+  candidateFunding: PotentialLinkTransaction
+): { primary: PotentialLinkTransaction; secondary: PotentialLinkTransaction; confidence: number } | null {
+  const fundingProvider = getMentionedPassThroughProvider(candidateFunding);
+  if (!fundingProvider) {
+    return null;
+  }
+
+  // Funding leg should come from the backing bank/card account, not another account at the same wallet provider.
+  const fundingAccountProvider = getAccountPassThroughProvider(candidateFunding);
+  if (fundingAccountProvider === fundingProvider) {
+    return null;
+  }
+
+  // Best signal: the kept transaction lives on an account belonging to the exact wallet provider named on the funding leg.
+  const primaryAccountProvider = getAccountPassThroughProvider(candidatePrimary);
+  if (primaryAccountProvider === fundingProvider) {
+    return { primary: candidatePrimary, secondary: candidateFunding, confidence: 2 };
+  }
+
+  // Fallback for manual or metadata-less wallet accounts: only match when we don't have a conflicting
+  // institution name, the primary side is not a generic credit card, and the primary side itself
+  // does not look like another pass-through funding debit.
+  const hasKnownInstitution = Boolean(candidatePrimary.account_institution_name?.trim());
+  if (
+    !hasKnownInstitution &&
+    candidatePrimary.account_type !== 'credit' &&
+    !getMentionedPassThroughProvider(candidatePrimary)
+  ) {
+    return { primary: candidatePrimary, secondary: candidateFunding, confidence: 1 };
+  }
+
+  return null;
+}
+
+function matchPassThroughPair(
   first: PotentialLinkTransaction,
   second: PotentialLinkTransaction
-): { primary: PotentialLinkTransaction; secondary: PotentialLinkTransaction } {
-  const firstLooksFunding = looksLikePassThroughFundingLeg(first);
-  const secondLooksFunding = looksLikePassThroughFundingLeg(second);
+): { primary: PotentialLinkTransaction; secondary: PotentialLinkTransaction; confidence: number } | null {
+  const firstAsPrimary = matchPassThroughOrientation(first, second);
+  const secondAsPrimary = matchPassThroughOrientation(second, first);
 
-  if (firstLooksFunding && !secondLooksFunding) {
-    return { primary: second, secondary: first };
+  if (firstAsPrimary && !secondAsPrimary) {
+    return firstAsPrimary;
   }
-  if (secondLooksFunding && !firstLooksFunding) {
-    return { primary: first, secondary: second };
+  if (secondAsPrimary && !firstAsPrimary) {
+    return secondAsPrimary;
+  }
+  if (firstAsPrimary && secondAsPrimary) {
+    if (firstAsPrimary.confidence !== secondAsPrimary.confidence) {
+      return firstAsPrimary.confidence > secondAsPrimary.confidence
+        ? firstAsPrimary
+        : secondAsPrimary;
+    }
+    return first.date <= second.date ? firstAsPrimary : secondAsPrimary;
   }
 
-  // Prefer keeping the earlier transaction (wallet purchase usually posts before bank ACH debit).
-  if (first.date <= second.date) {
-    return { primary: first, secondary: second };
+  return null;
+}
+
+function looksLikeCreditCardPaymentPair(
+  checking: PotentialLinkTransaction,
+  credit: PotentialLinkTransaction
+): boolean {
+  const checkingText = getTransactionText(checking);
+  const creditText = getTransactionText(credit);
+  if (CC_PAYMENT_CUE_PATTERN.test(checkingText) || CC_PAYMENT_CUE_PATTERN.test(creditText)) {
+    return true;
   }
-  return { primary: second, secondary: first };
+
+  const creditAccountTokens = `${credit.account_institution_name ?? ''} ${credit.account_official_name ?? ''} ${credit.account_name}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 3 && !GENERIC_ACCOUNT_TOKENS.has(token));
+  const normalizedCheckingText = checkingText.toLowerCase();
+
+  return creditAccountTokens.some((token) => normalizedCheckingText.includes(token));
 }
 
 export function findPotentialTransactionLinks(
@@ -106,7 +216,7 @@ export function findPotentialTransactionLinks(
 
         const days = dayDiff(first.date, second.date);
 
-        // Credit-card payment: equal and opposite depository debit + credit card credit.
+        // Credit-card payment: equal and opposite depository debit + credit card credit with a payment cue.
         if (
           days <= CC_PAYMENT_MAX_DAYS &&
           first.amount_cents + second.amount_cents === 0 &&
@@ -121,6 +231,9 @@ export function findPotentialTransactionLinks(
         ) {
           const checking = first.account_type === 'depository' ? first : second;
           const credit = first.account_type === 'credit' ? first : second;
+          if (!looksLikeCreditCardPaymentPair(checking, credit)) {
+            continue;
+          }
           candidates.push({
             kind: 'credit_card_payment',
             dayDifference: days,
@@ -131,7 +244,8 @@ export function findPotentialTransactionLinks(
           continue;
         }
 
-        // Pass-through payment: same non-zero amount & sign across two different accounts.
+        // Pass-through payment: same non-zero amount & sign across two different accounts,
+        // requiring a clear pass-through provider signal so coincidental equal amounts are never paired.
         if (
           days <= PASS_THROUGH_MAX_DAYS &&
           isValidPassThroughPair(
@@ -139,17 +253,16 @@ export function findPotentialTransactionLinks(
             { id: second.id, accountId: second.account_id, amountCents: second.amount_cents }
           )
         ) {
-          const { primary, secondary } = choosePrimaryAndFunding(first, second);
-          const walletMatchBonus =
-            looksLikePassThroughFundingLeg(secondary) && !looksLikePassThroughFundingLeg(primary)
-              ? 1
-              : 0;
+          const matched = matchPassThroughPair(first, second);
+          if (!matched) {
+            continue;
+          }
           candidates.push({
             kind: 'pass_through_payment',
             dayDifference: days,
-            walletMatchBonus,
-            primary,
-            secondary,
+            walletMatchBonus: matched.confidence,
+            primary: matched.primary,
+            secondary: matched.secondary,
           });
         }
       }

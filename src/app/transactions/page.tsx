@@ -231,7 +231,12 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
           .order('sort_order', { ascending: true })
           .order('name', { ascending: true }),
         supabase.from('tags').select('id, name, color').eq('household_id', household.id).order('name'),
-        supabase.from('accounts').select('id, name, type, subtype, source').eq('household_id', household.id).eq('is_active', true).order('name'),
+        supabase
+          .from('accounts')
+          .select('id, name, official_name, type, subtype, source, plaid_item_id, plaid_environment')
+          .eq('household_id', household.id)
+          .eq('is_active', true)
+          .order('name'),
         supabase
           .from('budget_transaction_groups')
           .select('*')
@@ -328,7 +333,19 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     'id' | 'name' | 'is_income' | 'rollover_enabled' | 'rollover_start_date'
   >[];
   const tags = (tagRows ?? []) as Pick<Tag, 'id' | 'name' | 'color'>[];
-  const accountOptions = (accountRows ?? []) as ManualTransactionAccountOption[];
+  const accountOptions = ((accountRows ?? []) as Array<
+    ManualTransactionAccountOption & {
+      official_name: string | null;
+      subtype: string | null;
+      plaid_item_id: string | null;
+      plaid_environment: string | null;
+    }
+  >).map(({ id, name, type, source }) => ({
+    id,
+    name,
+    type,
+    source,
+  }));
   const resultStart = totalTransactionCount === 0 ? 0 : rangeFrom + 1;
   const resultEnd = Math.min(totalTransactionCount, rangeFrom + transactions.length);
 
@@ -378,6 +395,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     { data: budgetExclusionRows },
     { data: recentUnexcludedRows },
     { data: allPassThroughPrimaryRows },
+    { data: plaidItemRows },
   ] = household
     ? await Promise.all([
         loadedTransactionIds.length > 0
@@ -426,8 +444,12 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
           .from('pass_through_payment_links')
           .select('primary_transaction_id')
           .eq('household_id', household.id),
+        supabase
+          .from('plaid_items')
+          .select('plaid_item_id, plaid_environment, institution_name')
+          .eq('household_id', household.id),
       ])
-    : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }];
+    : [{ data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }, { data: [] }];
   const paymentLinks = (paymentLinkRows ?? []) as Array<{
     id: string;
     checking_transaction_id: string;
@@ -552,6 +574,37 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
     });
   });
 
+  const institutionNameByItemKey = new Map<string, string | null>(
+    ((plaidItemRows ?? []) as Array<{
+      plaid_item_id: string;
+      plaid_environment: string | null;
+      institution_name: string | null;
+    }>).map((item) => [
+      `${item.plaid_environment ?? 'unknown'}:${item.plaid_item_id}`,
+      item.institution_name,
+    ])
+  );
+  const accountLinkMetadataById = new Map<
+    string,
+    { official_name: string | null; institution_name: string | null }
+  >(
+    ((accountRows ?? []) as Array<{
+      id: string;
+      official_name: string | null;
+      plaid_item_id: string | null;
+      plaid_environment: string | null;
+    }>).map((account) => [
+      account.id,
+      {
+        official_name: account.official_name,
+        institution_name: account.plaid_item_id
+          ? institutionNameByItemKey.get(
+              `${account.plaid_environment ?? 'unknown'}:${account.plaid_item_id}`
+            ) ?? null
+          : null,
+      },
+    ])
+  );
   const categoryNameById = new Map(categories.map((category) => [category.id, category.name]));
   const alreadyLinkedPassThroughPrimaryIds = new Set(
     ((allPassThroughPrimaryRows ?? []) as Array<{ primary_transaction_id: string }>).map(
@@ -574,19 +627,24 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
       }>
     )
       .filter((row) => !alreadyLinkedPassThroughPrimaryIds.has(row.id))
-      .map((row) => ({
-        id: row.id,
-        account_id: row.account_id,
-        account_name: row.account_name ?? 'Unknown account',
-        account_type: row.account_type ?? '',
-        date: row.date,
-        amount_cents: row.amount_cents,
-        merchant_name: row.merchant_name,
-        description: row.description,
-        category_id: row.category_id,
-        category_name: row.category_id ? categoryNameById.get(row.category_id) ?? null : null,
-        pending: row.pending,
-      }))
+      .map((row) => {
+        const accountMetadata = accountLinkMetadataById.get(row.account_id);
+        return {
+          id: row.id,
+          account_id: row.account_id,
+          account_name: row.account_name ?? 'Unknown account',
+          account_type: row.account_type ?? '',
+          account_official_name: accountMetadata?.official_name ?? null,
+          account_institution_name: accountMetadata?.institution_name ?? null,
+          date: row.date,
+          amount_cents: row.amount_cents,
+          merchant_name: row.merchant_name,
+          description: row.description,
+          category_id: row.category_id,
+          category_name: row.category_id ? categoryNameById.get(row.category_id) ?? null : null,
+          pending: row.pending,
+        };
+      })
   );
   const passThroughMatchByTransactionId = new Map<string, PotentialLinkTransaction>();
   potentialLinks.forEach((pair) => {
