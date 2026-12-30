@@ -16,7 +16,14 @@ import {
   Tooltip,
   Typography,
 } from '@mui/material';
-import { getAccountBalanceCategory } from '@/lib/accountBalanceCategories';
+import {
+  aggregateMonthlySpendingByCategory,
+  getCategoryLinesActualCents,
+  getDisplayActualCents,
+  getMonthlyBalanceSummaries,
+  getYearBalanceRows,
+  type BudgetSectionRole,
+} from '@/lib/budgetSummary';
 import {
   calculateRolloverCategoryBalance,
   type CategoryBalanceActivity,
@@ -73,19 +80,13 @@ interface CategorySection {
   name: string;
   color: string;
   headerColor: string;
-  role: 'expense' | 'income' | 'savings';
+  role: BudgetSectionRole;
   targetPercent: number | null;
   categories: Category[];
 }
 
 interface OrderedCategorySection extends CategorySection {
   order: number;
-}
-
-interface BalanceSummary {
-  key: 'checking' | 'savings' | 'ccDebt' | 'investments';
-  label: string;
-  balanceCents: number;
 }
 
 const TAG_FONT_COLOR_RULES = [
@@ -180,10 +181,6 @@ function getMonthDateRange(year: number, month: number): { startDate: string; en
 
 function getActualCents(spendingByCategoryMonth: Map<string, number>, categoryId: string, month: number): number {
   return spendingByCategoryMonth.get(`${categoryId}:${month}`) ?? 0;
-}
-
-function getDisplayActualCents(cents: number, role: CategorySection['role'] = 'expense'): number {
-  return role === 'expense' ? cents : Math.abs(cents);
 }
 
 function getYearRowTotal(spendingByCategoryMonth: Map<string, number>, categoryId: string): number {
@@ -418,11 +415,7 @@ function getSectionMonthTotal(section: CategorySection, spendingByCategoryMonth:
 function getMonthlySectionTotal(section: CategorySection, monthlyLinesByCategoryId: Map<string, MonthlyDetailLine[]>): number {
   return section.categories.reduce(
     (total, category) =>
-      total +
-      (monthlyLinesByCategoryId.get(category.id) ?? []).reduce(
-        (categoryTotal, line) => categoryTotal + getDisplayActualCents(line.amount_cents, section.role),
-        0
-      ),
+      total + getCategoryLinesActualCents(monthlyLinesByCategoryId.get(category.id) ?? [], section.role),
     0
   );
 }
@@ -506,119 +499,6 @@ function getStickyCellSx(position: 'top' | 'bottom', offset: number, zIndex = 2)
   };
 }
 
-function getMonthStartDate(year: number, month: number): string {
-  return `${year}-${String(month).padStart(2, '0')}-01`;
-}
-
-function getBalanceCents(account: Account, snapshotByAccountId: Map<string, AccountBalanceSnapshot>): number {
-  return snapshotByAccountId.get(account.id)?.current_balance_cents ?? account.current_balance_cents ?? 0;
-}
-
-function getBalanceSnapshotDistance(snapshot: AccountBalanceSnapshot, targetTime: number): number {
-  return Math.abs(new Date(snapshot.recorded_at).getTime() - targetTime);
-}
-
-function getClosestBalanceSnapshots(
-  snapshots: AccountBalanceSnapshot[],
-  targetDate: string
-): Map<string, AccountBalanceSnapshot> {
-  const targetTime = new Date(`${targetDate}T00:00:00.000Z`).getTime();
-  const closestByAccountId = new Map<string, AccountBalanceSnapshot>();
-
-  snapshots.forEach((snapshot) => {
-    const current = closestByAccountId.get(snapshot.account_id);
-    if (!current || getBalanceSnapshotDistance(snapshot, targetTime) < getBalanceSnapshotDistance(current, targetTime)) {
-      closestByAccountId.set(snapshot.account_id, snapshot);
-    }
-  });
-
-  return closestByAccountId;
-}
-
-function getMonthBalanceSnapshots(
-  snapshots: AccountBalanceSnapshot[],
-  year: number,
-  month: number
-): Map<string, AccountBalanceSnapshot> {
-  const monthPrefix = `${year}-${String(month).padStart(2, '0')}-`;
-  return getClosestBalanceSnapshots(
-    snapshots.filter((snapshot) => snapshot.recorded_at.startsWith(monthPrefix)),
-    getMonthStartDate(year, month)
-  );
-}
-
-function sumAccountBalances(
-  accounts: Account[],
-  snapshotByAccountId: Map<string, AccountBalanceSnapshot>,
-  category: BalanceSummary['key'],
-  sign: 'asset' | 'debt' = 'asset'
-): number {
-  const total = accounts
-    .filter((account) => account.is_active && getAccountBalanceCategory(account) === category)
-    .reduce((sum, account) => sum + Math.abs(getBalanceCents(account, snapshotByAccountId)), 0);
-
-  return sign === 'debt' ? -total : total;
-}
-
-function getBalanceSummaries(accounts: Account[], snapshotByAccountId: Map<string, AccountBalanceSnapshot>): BalanceSummary[] {
-  return [
-    {
-      key: 'checking',
-      label: 'Checking',
-      balanceCents: sumAccountBalances(accounts, snapshotByAccountId, 'checking'),
-    },
-    {
-      key: 'savings',
-      label: 'Savings',
-      balanceCents: sumAccountBalances(accounts, snapshotByAccountId, 'savings'),
-    },
-    {
-      key: 'ccDebt',
-      label: 'CC Debt',
-      balanceCents: sumAccountBalances(accounts, snapshotByAccountId, 'ccDebt', 'debt'),
-    },
-    {
-      key: 'investments',
-      label: 'Investments',
-      balanceCents: sumAccountBalances(accounts, snapshotByAccountId, 'investments'),
-    },
-  ];
-}
-
-function getYearBalanceRows(
-  accounts: Account[],
-  snapshots: AccountBalanceSnapshot[],
-  year: number
-): Array<{ label: string; values: number[] }> {
-  const monthlyValues = MONTHS.map((_monthName, monthIndex) => {
-    const snapshotByAccountId = getMonthBalanceSnapshots(snapshots, year, monthIndex + 1);
-    const sumSnapshots = (category: BalanceSummary['key'], sign: 'asset' | 'debt' = 'asset') => {
-      const total = accounts
-        .filter((account) => account.is_active && getAccountBalanceCategory(account) === category)
-        .reduce((sum, account) => {
-          const snapshot = snapshotByAccountId.get(account.id);
-          return snapshot ? sum + Math.abs(snapshot.current_balance_cents ?? 0) : sum;
-        }, 0);
-
-      return sign === 'debt' ? -total : total;
-    };
-    const cash = sumSnapshots('checking') + sumSnapshots('savings');
-    const ccDebt = sumSnapshots('ccDebt', 'debt');
-    const liquid = cash + ccDebt;
-    const investments = sumSnapshots('investments');
-
-    return { cash, ccDebt, liquid, investments, overall: liquid + investments };
-  });
-
-  return [
-    { label: 'Cash Balance', values: monthlyValues.map((value) => value.cash) },
-    { label: 'CC Debt', values: monthlyValues.map((value) => value.ccDebt) },
-    { label: 'Liquid', values: monthlyValues.map((value) => value.liquid) },
-    { label: 'Investment Balance', values: monthlyValues.map((value) => value.investments) },
-    { label: 'Overall Balance', values: monthlyValues.map((value) => value.overall) },
-  ];
-}
-
 export default async function BudgetsPage({ searchParams: searchParamsPromise }: BudgetsPageProps) {
   const searchParams = await searchParamsPromise;
   const selectedYear = getSelectedYear(searchParams?.year);
@@ -683,6 +563,8 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
           .from('account_balance_snapshots')
           .select('*')
           .eq('household_id', household.id)
+          .gte('recorded_at', `${selectedYear}-01-01T00:00:00.000Z`)
+          .lt('recorded_at', `${selectedYear + 1}-01-01T00:00:00.000Z`)
           .order('recorded_at', { ascending: false })
           .limit(2000),
       ])
@@ -744,11 +626,12 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
   );
   const accountSummaries = (accountRows ?? []) as Account[];
   const balanceSnapshots = (balanceSnapshotRows ?? []) as AccountBalanceSnapshot[];
-  const balanceSnapshotByAccountId = getClosestBalanceSnapshots(
+  const balanceSummaries = getMonthlyBalanceSummaries(
+    accountSummaries,
     balanceSnapshots,
-    getMonthStartDate(selectedYear, selectedMonth)
+    selectedYear,
+    selectedMonth
   );
-  const balanceSummaries = getBalanceSummaries(accountSummaries, balanceSnapshotByAccountId);
   const balanceSummaryTotalCents = balanceSummaries.reduce((total, summary) => total + summary.balanceCents, 0);
   const balanceSummaryCellCount = balanceSummaries.length + 1;
   const spending = (spendingRows ?? []) as MonthlySpending[];
@@ -763,11 +646,7 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
   const incomeSections = sections.filter((section) => section.role === 'income');
   const savingsSections = sections.filter((section) => section.role === 'savings');
   const expenseCategories = expenseSections.flatMap((section) => section.categories);
-  const spendingByCategoryMonth = new Map<string, number>();
-
-  spending.forEach((row) => {
-    spendingByCategoryMonth.set(`${row.category_id}:${row.month}`, Number(row.total_cents ?? 0));
-  });
+  const spendingByCategoryMonth = aggregateMonthlySpendingByCategory(spending);
 
   const actualLines = ((monthlyActualRows ?? []) as BudgetActualLine[]).filter((line) => Boolean(line.category_id));
   const transactionIds = Array.from(
@@ -1582,10 +1461,9 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
                   {sections.map((section) => (
                     <Fragment key={`${section.id}:totals`}>
                       {section.categories.map((category) => {
-                        const total = (monthlyLinesByCategoryId.get(category.id) ?? []).reduce(
-                          (categoryTotal, line) =>
-                            categoryTotal + getDisplayActualCents(line.amount_cents, section.role),
-                          0
+                        const total = getCategoryLinesActualCents(
+                          monthlyLinesByCategoryId.get(category.id) ?? [],
+                          section.role
                         );
                         return (
                           <TableCell
@@ -1628,10 +1506,9 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
                   {sections.map((section) => (
                     <Fragment key={`${section.id}:remaining`}>
                       {section.categories.map((category) => {
-                        const total = (monthlyLinesByCategoryId.get(category.id) ?? []).reduce(
-                          (categoryTotal, line) =>
-                            categoryTotal + getDisplayActualCents(line.amount_cents, section.role),
-                          0
+                        const total = getCategoryLinesActualCents(
+                          monthlyLinesByCategoryId.get(category.id) ?? [],
+                          section.role
                         );
                         const remaining =
                           rolloverBalanceByCategoryId.get(category.id)?.active

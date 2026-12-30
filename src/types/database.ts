@@ -448,7 +448,7 @@ export interface BudgetWithCategory extends Budget {
 }
 
 export interface MonthlySpending {
-  user_id: string;
+  user_id?: string | null;
   household_id: string | null;
   year: number;
   month: number;
