@@ -396,6 +396,109 @@ test('budget group picker supports typing to filter existing groups and creating
   assert.equal(requests[1]?.body.budget_group_name, 'Summer Roadtrip');
 });
 
+test('pass-through linked rows show Excluded for funding leg and Funded via badge for primary row', () => {
+  renderTable([
+    transaction('CheckingFunding', {
+      category_id: 'groceries',
+      pass_through_link: {
+        id: 'pt-1',
+        role: 'funding',
+        counterpart: {
+          id: 'WalletPrimary',
+          date: '2026-12-01',
+          amount_cents: 1200,
+          description: 'Friend dinner',
+          merchant_name: 'Friend dinner',
+          account_name: 'Wallet',
+        },
+      },
+    }),
+    transaction('WalletPrimary', {
+      category_id: 'groceries',
+      pass_through_link: {
+        id: 'pt-1',
+        role: 'primary',
+        counterpart: {
+          id: 'CheckingFunding',
+          date: '2026-12-02',
+          amount_cents: 1200,
+          description: 'Venmo',
+          merchant_name: 'Venmo',
+          account_name: 'Checking',
+        },
+      },
+    }),
+  ]);
+  assert.ok(testing.screen.getByText('Pass-through funding'));
+  assert.ok(testing.screen.getByText('Funded via Checking'));
+  assert.equal(testing.screen.getAllByText('Excluded').length, 1);
+  assert.equal(testing.screen.getAllByText('Groceries').length, 1);
+});
+
+test('PotentialLinksButton lets users review and link pass-through duplicates and CC payments', async () => {
+  const PotentialLinksButton = (await import('../src/components/transactions/PotentialLinksButton')).default;
+  testing.render(
+    createElement(
+      AppRouterContext.Provider,
+      { value: router },
+      createElement(
+        ThemeProvider,
+        { theme: createAppTheme('dark') },
+        createElement(PotentialLinksButton, {
+          pairs: [
+            {
+              id: 'pass_through_payment:wallet-1:checking-1',
+              kind: 'pass_through_payment',
+              dayDifference: 1,
+              bothCategorized: true,
+              primary: {
+                id: 'wallet-1',
+                account_id: 'wallet',
+                account_name: 'Wallet',
+                account_type: 'depository',
+                date: '2026-12-01',
+                amount_cents: 10_000,
+                merchant_name: 'Preschool Fee',
+                description: 'Preschool waitlist',
+                category_id: 'groceries',
+                category_name: 'Groceries',
+                pending: false,
+              },
+              secondary: {
+                id: 'checking-1',
+                account_id: 'checking',
+                account_name: 'Checking',
+                account_type: 'depository',
+                date: '2026-12-02',
+                amount_cents: 10_000,
+                merchant_name: 'Venmo',
+                description: 'VENMO PAYMENT',
+                category_id: 'groceries',
+                category_name: 'Groceries',
+                pending: false,
+              },
+            },
+          ],
+        })
+      )
+    )
+  );
+  const user = userEvent.setup();
+  await user.click(testing.screen.getByRole('button', { name: 'Review potential links (1)' }));
+  assert.ok(testing.screen.getByText('Double-counted in budget'));
+  await user.click(
+    testing.screen.getByRole('button', { name: 'Keep Wallet · Exclude Checking' })
+  );
+  await testing.waitFor(() =>
+    assert.ok(requests.some((request) => request.url === '/api/pass-through-payment-links'))
+  );
+  const linkRequest = requests.find((request) => request.url === '/api/pass-through-payment-links');
+  assert.deepEqual(linkRequest?.body, {
+    primary_transaction_id: 'wallet-1',
+    funding_transaction_id: 'checking-1',
+  });
+});
+
 test('single-row editor puts exclusion front and center with inferred reason and keeps bank-transfer linking optional', async () => {
   const { user } = renderTable([
     transaction('Deposit', {

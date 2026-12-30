@@ -277,6 +277,15 @@ export interface InternalTransferLink {
   created_at: string;
 }
 
+export interface PassThroughPaymentLink {
+  id: string;
+  household_id: string;
+  primary_transaction_id: string;
+  funding_transaction_id: string;
+  created_by: string;
+  created_at: string;
+}
+
 export type TransactionBudgetExclusionReason =
   | 'credit_card_payment'
   | 'internal_transfer'

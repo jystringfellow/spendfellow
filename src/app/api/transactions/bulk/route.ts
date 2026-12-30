@@ -96,6 +96,7 @@ export async function PATCH(request: NextRequest) {
       const [
         { data: ccLinks, error: ccLinksError },
         { data: transferLinks, error: transferLinksError },
+        { data: passThroughFundingLinks, error: passThroughLinksError },
       ] = await Promise.all([
         serviceSupabase
           .from('credit_card_payment_links')
@@ -113,13 +114,23 @@ export async function PATCH(request: NextRequest) {
             `source_transaction_id.in.(${transactionIds.join(',')}),destination_transaction_id.in.(${transactionIds.join(',')})`
           )
           .limit(1),
+        serviceSupabase
+          .from('pass_through_payment_links')
+          .select('id')
+          .eq('household_id', household.id)
+          .in('funding_transaction_id', transactionIds)
+          .limit(1),
       ]);
 
-      const linksLookupError = ccLinksError ?? transferLinksError;
+      const linksLookupError = ccLinksError ?? transferLinksError ?? passThroughLinksError;
       if (linksLookupError) {
         return NextResponse.json({ error: linksLookupError.message }, { status: 500 });
       }
-      if ((ccLinks ?? []).length > 0 || (transferLinks ?? []).length > 0) {
+      if (
+        (ccLinks ?? []).length > 0 ||
+        (transferLinks ?? []).length > 0 ||
+        (passThroughFundingLinks ?? []).length > 0
+      ) {
         return NextResponse.json(
           { error: 'Linked payment or transfer transactions are already excluded from the budget.' },
           { status: 409 }
@@ -266,6 +277,7 @@ export async function PATCH(request: NextRequest) {
       const [
         { data: ccLinks, error: ccLinksError },
         { data: transferLinks, error: transferLinksError },
+        { data: passThroughFundingLinks, error: passThroughLinksError },
       ] = await Promise.all([
         serviceSupabase
           .from('credit_card_payment_links')
@@ -283,13 +295,23 @@ export async function PATCH(request: NextRequest) {
             `source_transaction_id.in.(${transactionIds.join(',')}),destination_transaction_id.in.(${transactionIds.join(',')})`
           )
           .limit(1),
+        serviceSupabase
+          .from('pass_through_payment_links')
+          .select('id')
+          .eq('household_id', household.id)
+          .in('funding_transaction_id', transactionIds)
+          .limit(1),
       ]);
 
-      const linksLookupError = ccLinksError ?? transferLinksError;
+      const linksLookupError = ccLinksError ?? transferLinksError ?? passThroughLinksError;
       if (linksLookupError) {
         return NextResponse.json({ error: linksLookupError.message }, { status: 500 });
       }
-      if ((ccLinks ?? []).length > 0 || (transferLinks ?? []).length > 0) {
+      if (
+        (ccLinks ?? []).length > 0 ||
+        (transferLinks ?? []).length > 0 ||
+        (passThroughFundingLinks ?? []).length > 0
+      ) {
         return NextResponse.json(
           { error: 'Linked payment or transfer transactions are already excluded from the budget.' },
           { status: 409 }

@@ -45,39 +45,51 @@ export interface CreditCardPaymentLinkSummary {
   };
 }
 
+export interface PassThroughLinkSummary extends CreditCardPaymentLinkSummary {
+  role: 'primary' | 'funding';
+}
+
 type CounterpartCandidate = CreditCardPaymentLinkSummary['counterpart'];
 
 interface CreditCardPaymentLinkButtonProps {
   transactionId: string;
   ccLink: CreditCardPaymentLinkSummary | null;
   transferLink: CreditCardPaymentLinkSummary | null;
+  passThroughLink: PassThroughLinkSummary | null;
   exclusion: TransactionBudgetExclusion | null;
   defaultExclusionReason?: TransactionBudgetExclusionReason;
   pending: boolean;
   ccEligible: boolean;
   transferEligible: boolean;
+  passThroughEligible: boolean;
   onLinked?: (counterpartTransactionId: string) => void;
   onExcluded?: () => void;
+  onPassThroughCounterpartExcluded?: (counterpartTransactionId: string) => void;
 }
 
 export default function CreditCardPaymentLinkButton({
   transactionId,
   ccLink,
   transferLink,
+  passThroughLink,
   exclusion,
   defaultExclusionReason,
   pending,
   ccEligible,
   transferEligible,
+  passThroughEligible,
   onLinked,
   onExcluded,
+  onPassThroughCounterpartExcluded,
 }: CreditCardPaymentLinkButtonProps) {
   const router = useRouter();
   const activeLink = ccLink
     ? { kind: 'credit_card_payment' as const, summary: ccLink }
     : transferLink
       ? { kind: 'internal_transfer' as const, summary: transferLink }
-      : null;
+      : passThroughLink
+        ? { kind: 'pass_through_payment' as const, summary: passThroughLink }
+        : null;
 
   const fallbackReason: TransactionBudgetExclusionReason =
     exclusion?.reason ??
@@ -95,6 +107,12 @@ export default function CreditCardPaymentLinkButton({
   const [loadingTransfers, setLoadingTransfers] = useState(false);
   const [transfersLoaded, setTransfersLoaded] = useState(false);
 
+  const [passThroughSectionOpen, setPassThroughSectionOpen] = useState(false);
+  const [passThroughCandidates, setPassThroughCandidates] = useState<CounterpartCandidate[]>([]);
+  const [selectedPassThroughId, setSelectedPassThroughId] = useState('');
+  const [loadingPassThrough, setLoadingPassThrough] = useState(false);
+  const [passThroughLoaded, setPassThroughLoaded] = useState(false);
+
   const [exclusionReason, setExclusionReason] =
     useState<TransactionBudgetExclusionReason>(fallbackReason);
   const [saving, setSaving] = useState(false);
@@ -110,6 +128,10 @@ export default function CreditCardPaymentLinkButton({
     setTransfersLoaded(false);
     setTransferCandidates([]);
     setSelectedTransferId('');
+    setPassThroughSectionOpen(false);
+    setPassThroughLoaded(false);
+    setPassThroughCandidates([]);
+    setSelectedPassThroughId('');
 
     if (pending || activeLink || !ccEligible) {
       setCcCandidates([]);
@@ -172,6 +194,38 @@ export default function CreditCardPaymentLinkButton({
     }
   }
 
+  async function togglePassThroughSection() {
+    const nextOpen = !passThroughSectionOpen;
+    setPassThroughSectionOpen(nextOpen);
+    if (!nextOpen || passThroughLoaded || !passThroughEligible) {
+      return;
+    }
+
+    setLoadingPassThrough(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        `/api/pass-through-payment-links?transactionId=${encodeURIComponent(transactionId)}`
+      );
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        candidates?: CounterpartCandidate[];
+      };
+      if (!response.ok) {
+        setError(data.error ?? 'Unable to look for matching pass-through transactions.');
+        return;
+      }
+      const matches = data.candidates ?? [];
+      setPassThroughCandidates(matches);
+      setSelectedPassThroughId(matches[0]?.id ?? '');
+      setPassThroughLoaded(true);
+    } catch {
+      setError('Unable to reach the server to look for matching pass-through transactions.');
+    } finally {
+      setLoadingPassThrough(false);
+    }
+  }
+
   async function createLink(kind: 'credit_card_payment' | 'internal_transfer', counterpartId: string) {
     if (!counterpartId) return;
 
@@ -197,6 +251,36 @@ export default function CreditCardPaymentLinkButton({
     }
     setOpen(false);
     onLinked?.(counterpartId);
+    router.refresh();
+  }
+
+  async function createPassThroughLink(roleForCurrent: 'primary' | 'funding') {
+    if (!selectedPassThroughId) return;
+
+    setSaving(true);
+    setError(null);
+    const response = await fetch('/api/pass-through-payment-links', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        primary_transaction_id:
+          roleForCurrent === 'primary' ? transactionId : selectedPassThroughId,
+        funding_transaction_id:
+          roleForCurrent === 'funding' ? transactionId : selectedPassThroughId,
+      }),
+    });
+    const data = (await response.json().catch(() => ({}))) as { error?: string };
+    setSaving(false);
+    if (!response.ok) {
+      setError(data.error ?? 'Unable to link pass-through payment.');
+      return;
+    }
+    setOpen(false);
+    if (roleForCurrent === 'funding') {
+      onExcluded?.();
+    } else {
+      onPassThroughCounterpartExcluded?.(selectedPassThroughId);
+    }
     router.refresh();
   }
 
@@ -243,7 +327,9 @@ export default function CreditCardPaymentLinkButton({
     const endpoint =
       activeLink.kind === 'credit_card_payment'
         ? `/api/credit-card-payment-links/${activeLink.summary.id}`
-        : `/api/internal-transfer-links/${activeLink.summary.id}`;
+        : activeLink.kind === 'internal_transfer'
+          ? `/api/internal-transfer-links/${activeLink.summary.id}`
+          : `/api/pass-through-payment-links/${activeLink.summary.id}`;
     const response = await fetch(endpoint, { method: 'DELETE' });
     const data = (await response.json().catch(() => ({}))) as { error?: string };
     setSaving(false);
@@ -258,7 +344,11 @@ export default function CreditCardPaymentLinkButton({
   const buttonLabel = activeLink
     ? activeLink.kind === 'credit_card_payment'
       ? 'Linked CC payment'
-      : 'Linked transfer'
+      : activeLink.kind === 'internal_transfer'
+        ? 'Linked transfer'
+        : activeLink.summary.role === 'funding'
+          ? 'Pass-through funding'
+          : `Funded via ${activeLink.summary.counterpart.account_name}`
     : exclusion
       ? `Excluded · ${getBudgetExclusionReasonShortLabel(exclusion.reason)}`
       : ccEligible
@@ -290,7 +380,9 @@ export default function CreditCardPaymentLinkButton({
           {activeLink
             ? activeLink.kind === 'credit_card_payment'
               ? 'Linked credit-card payment'
-              : 'Linked internal transfer'
+              : activeLink.kind === 'internal_transfer'
+                ? 'Linked internal transfer'
+                : 'Linked pass-through payment'
             : ccEligible
               ? 'Credit-card payment & budget exclusion'
               : 'Exclude from budget'}
@@ -298,7 +390,7 @@ export default function CreditCardPaymentLinkButton({
         <DialogContent>
           <Stack spacing={2.5} sx={{ pt: 1 }}>
             {activeLink ? (
-              <Stack spacing={0.5}>
+              <Stack spacing={0.75}>
                 <Typography fontWeight={600}>{activeLink.summary.counterpart.account_name}</Typography>
                 <Typography>
                   {activeLink.summary.counterpart.merchant_name ??
@@ -309,8 +401,11 @@ export default function CreditCardPaymentLinkButton({
                   {formatCurrency(activeLink.summary.counterpart.amount_cents)}
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
-                  Both sides remain in Transactions and are excluded from budget actuals and the
-                  uncategorized queue.
+                  {activeLink.kind === 'pass_through_payment'
+                    ? activeLink.summary.role === 'funding'
+                      ? 'This transaction is excluded as the pass-through funding leg; the linked primary transaction stays counted in budgets.'
+                      : 'This transaction stays counted in budgets while the linked funding leg is excluded to avoid double counting.'
+                    : 'Both sides remain in Transactions and are excluded from budget actuals and the uncategorized queue.'}
                 </Typography>
               </Stack>
             ) : (
@@ -415,6 +510,86 @@ export default function CreditCardPaymentLinkButton({
                     </Typography>
                   ) : null}
                 </Stack>
+
+                {passThroughEligible ? (
+                  <Box>
+                    <Divider sx={{ mb: 1.5 }} />
+                    <Button
+                      size="small"
+                      color="inherit"
+                      onClick={() => void togglePassThroughSection()}
+                      endIcon={passThroughSectionOpen ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+                      sx={{ px: 0.5, minHeight: 32, color: 'text.secondary' }}
+                    >
+                      Link pass-through funding leg (keeps 1 side in budget)
+                    </Button>
+                    <Collapse in={passThroughSectionOpen}>
+                      <Stack spacing={1.25} sx={{ pt: 1 }}>
+                        <Typography variant="caption" color="text.secondary">
+                          Pairs equal, same-sign transactions across accounts (such as a wallet
+                          payment and its bank funding debit) so only one side counts in budgets.
+                        </Typography>
+                        {loadingPassThrough ? (
+                          <Typography variant="body2" color="text.secondary">
+                            Looking for same-amount transactions within 14 days…
+                          </Typography>
+                        ) : passThroughCandidates.length > 0 ? (
+                          <>
+                            <RadioGroup
+                              value={selectedPassThroughId}
+                              onChange={(event) => setSelectedPassThroughId(event.target.value)}
+                            >
+                              {passThroughCandidates.map((candidate) => (
+                                <FormControlLabel
+                                  key={candidate.id}
+                                  value={candidate.id}
+                                  control={<Radio />}
+                                  label={
+                                    <Stack spacing={0.25} sx={{ py: 0.5 }}>
+                                      <Typography fontWeight={600}>
+                                        {candidate.account_name}
+                                      </Typography>
+                                      <Typography variant="body2">
+                                        {candidate.merchant_name ?? candidate.description}
+                                      </Typography>
+                                      <Typography variant="caption" color="text.secondary">
+                                        {candidate.date} · {formatCurrency(candidate.amount_cents)}
+                                      </Typography>
+                                    </Stack>
+                                  }
+                                />
+                              ))}
+                            </RadioGroup>
+                            <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<LinkIcon />}
+                                onClick={() => void createPassThroughLink('funding')}
+                                disabled={saving || !selectedPassThroughId}
+                              >
+                                {saving ? 'Linking…' : 'Exclude this · Keep counterpart'}
+                              </Button>
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                onClick={() => void createPassThroughLink('primary')}
+                                disabled={saving || !selectedPassThroughId}
+                              >
+                                Keep this · Exclude counterpart
+                              </Button>
+                            </Stack>
+                          </>
+                        ) : (
+                          <Typography variant="body2" color="text.secondary">
+                            No unlinked, same-amount transaction on another account was found within
+                            14 days.
+                          </Typography>
+                        )}
+                      </Stack>
+                    </Collapse>
+                  </Box>
+                ) : null}
 
                 {transferEligible ? (
                   <Box>

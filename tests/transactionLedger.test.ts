@@ -12,6 +12,8 @@ import {
   isCreditCardPaymentTransaction,
   isInternalTransferTransaction,
   isIsoDate,
+  isPassThroughTransaction,
+  isValidPassThroughPair,
   normalizeLedgerText,
 } from '../src/lib/transactionLedger';
 
@@ -178,5 +180,32 @@ test('infers sensible default budget exclusion reasons from generic account and 
       description: 'Merchant Charge',
     }),
     'other'
+  );
+});
+
+test('validates same-sign, equal-amount pass-through pairs across different accounts', () => {
+  assert.equal(isPassThroughTransaction({ amountCents: 10_000, pending: false }), true);
+  assert.equal(isPassThroughTransaction({ amountCents: 10_000, pending: true }), false);
+  assert.equal(isPassThroughTransaction({ amountCents: 0, pending: false }), false);
+  assert.equal(
+    isValidPassThroughPair(
+      { id: 'wallet', accountId: 'acct-wallet', amountCents: 10_000 },
+      { id: 'checking', accountId: 'acct-checking', amountCents: 10_000 }
+    ),
+    true
+  );
+  assert.equal(
+    isValidPassThroughPair(
+      { id: 'a', accountId: 'same', amountCents: 10_000 },
+      { id: 'b', accountId: 'same', amountCents: 10_000 }
+    ),
+    false
+  );
+  assert.equal(
+    isValidPassThroughPair(
+      { id: 'a', accountId: 'acct-1', amountCents: 10_000 },
+      { id: 'b', accountId: 'acct-2', amountCents: -10_000 }
+    ),
+    false
   );
 });

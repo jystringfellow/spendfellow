@@ -337,6 +337,7 @@ export default function CategorizationModeButton({
   const [draft, setDraft] = useState<Draft>(() => createDraft(initialTransaction));
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resolvedPassThroughIds, setResolvedPassThroughIds] = useState<Set<string>>(new Set());
   const categoryInputRef = useRef<HTMLInputElement | null>(null);
   const [discardAction, setDiscardAction] = useState<(() => void) | null>(null);
   const dirty = JSON.stringify(draft) !== JSON.stringify(createDraft(currentTransaction));
@@ -599,6 +600,52 @@ export default function CategorizationModeButton({
     moveToNext(nextCompletedIds);
   }
 
+  function handlePassThroughCounterpartExcluded(counterpartTransactionId: string) {
+    if (currentTransaction) {
+      setResolvedPassThroughIds((current) => new Set([...current, currentTransaction.id, counterpartTransactionId]));
+    }
+    if (!initialTransaction) {
+      setCompletedIds((current) => new Set([...current, counterpartTransactionId]));
+    }
+  }
+
+  async function quickLinkPassThrough(roleForCurrent: 'primary' | 'funding') {
+    const match = currentTransaction?.pass_through_match;
+    if (!currentTransaction || !match || isSaving) {
+      return;
+    }
+
+    setIsSaving(true);
+    setError(null);
+    try {
+      const response = await fetch('/api/pass-through-payment-links', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          primary_transaction_id: roleForCurrent === 'primary' ? currentTransaction.id : match.id,
+          funding_transaction_id: roleForCurrent === 'funding' ? currentTransaction.id : match.id,
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as { error?: string };
+      setIsSaving(false);
+      if (!response.ok) {
+        setError(data.error ?? 'Unable to link pass-through payment.');
+        return;
+      }
+
+      if (roleForCurrent === 'funding') {
+        completeCurrentAfterPaymentMark();
+        router.refresh();
+      } else {
+        handlePassThroughCounterpartExcluded(match.id);
+        router.refresh();
+      }
+    } catch {
+      setIsSaving(false);
+      setError('Unable to reach the server. Try linking again.');
+    }
+  }
+
   function goBackToSkipped() {
     const skippedTransaction = skippedHistory[skippedHistory.length - 1];
     if (!skippedTransaction) {
@@ -704,6 +751,7 @@ export default function CategorizationModeButton({
                 transactionId={currentTransaction.id}
                 ccLink={currentTransaction.credit_card_payment_link ?? null}
                 transferLink={currentTransaction.internal_transfer_link ?? null}
+                passThroughLink={currentTransaction.pass_through_link ?? null}
                 exclusion={currentTransaction.budget_exclusion ?? null}
                 defaultExclusionReason={inferDefaultBudgetExclusionReason({
                   amountCents: currentTransaction.amount_cents,
@@ -723,9 +771,54 @@ export default function CategorizationModeButton({
                   currentTransaction.accounts?.type === 'depository' &&
                   currentTransaction.amount_cents !== 0
                 }
+                passThroughEligible={
+                  !currentTransaction.pending && currentTransaction.amount_cents !== 0
+                }
                 onLinked={completeCurrentAfterPaymentLink}
                 onExcluded={completeCurrentAfterPaymentMark}
+                onPassThroughCounterpartExcluded={handlePassThroughCounterpartExcluded}
               />
+
+              {currentTransaction.pass_through_match &&
+              !currentTransaction.pending &&
+              !currentTransaction.credit_card_payment_link &&
+              !currentTransaction.internal_transfer_link &&
+              !currentTransaction.pass_through_link &&
+              !currentTransaction.budget_exclusion &&
+              !resolvedPassThroughIds.has(currentTransaction.id) &&
+              !resolvedPassThroughIds.has(currentTransaction.pass_through_match.id) ? (
+                <Alert severity="info" variant="outlined">
+                  <Stack spacing={1}>
+                    <Typography variant="subtitle2">
+                      Possible pass-through duplicate on {currentTransaction.pass_through_match.account_name}
+                    </Typography>
+                    <Typography variant="body2">
+                      {currentTransaction.pass_through_match.date} ·{' '}
+                      {currentTransaction.pass_through_match.merchant_name ??
+                        currentTransaction.pass_through_match.description}{' '}
+                      ({formatCurrency(currentTransaction.pass_through_match.amount_cents)})
+                    </Typography>
+                    <Stack direction="row" spacing={1} flexWrap="wrap" useFlexGap>
+                      <Button
+                        size="small"
+                        variant="contained"
+                        disabled={isSaving}
+                        onClick={() => void quickLinkPassThrough('funding')}
+                      >
+                        Exclude this as funding leg
+                      </Button>
+                      <Button
+                        size="small"
+                        variant="outlined"
+                        disabled={isSaving}
+                        onClick={() => void quickLinkPassThrough('primary')}
+                      >
+                        Keep this & exclude {currentTransaction.pass_through_match.account_name}
+                      </Button>
+                    </Stack>
+                  </Stack>
+                </Alert>
+              ) : null}
 
               <FunMoneyAllocationButton
                 transactionId={currentTransaction.id}
@@ -739,6 +832,7 @@ export default function CategorizationModeButton({
                   currentTransaction.amount_cents < 0 &&
                   !currentTransaction.credit_card_payment_link &&
                   !currentTransaction.internal_transfer_link &&
+                  currentTransaction.pass_through_link?.role !== 'funding' &&
                   !currentTransaction.budget_exclusion
                 }
               />

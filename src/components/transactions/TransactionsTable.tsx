@@ -30,11 +30,15 @@ import Snackbar from '@mui/material/Snackbar';
 import CategorizationModeButton from './CategorizationModeButton';
 import { formatCurrency } from '@/lib/money';
 import type { CategorySuggestionSummary } from '@/lib/categorySuggestions';
+import type { PotentialLinkTransaction } from '@/lib/potentialLinks';
 import {
   getBudgetExclusionReasonShortLabel,
   TRANSACTION_BUDGET_EXCLUSION_REASONS,
 } from '@/lib/transactionLedger';
-import { type CreditCardPaymentLinkSummary } from './CreditCardPaymentLinkButton';
+import {
+  type CreditCardPaymentLinkSummary,
+  type PassThroughLinkSummary,
+} from './CreditCardPaymentLinkButton';
 import {
   type FunMoneyAllocationSummary,
 } from './FunMoneyAllocationButton';
@@ -66,6 +70,8 @@ export interface EditableTransactionRow extends Transaction {
   transaction_split_count: number;
   credit_card_payment_link?: CreditCardPaymentLinkSummary | null;
   internal_transfer_link?: CreditCardPaymentLinkSummary | null;
+  pass_through_link?: PassThroughLinkSummary | null;
+  pass_through_match?: PotentialLinkTransaction | null;
   budget_exclusion?: TransactionBudgetExclusion | null;
   fun_money_allocations: FunMoneyAllocationSummary[];
   budget_group: Pick<BudgetTransactionGroup, 'id' | 'name'> | null;
@@ -479,6 +485,14 @@ export default function TransactionsTable({
                       <Chip size="small" color="secondary" label="CC payment" variant="outlined" />
                     ) : transaction.internal_transfer_link ? (
                       <Chip size="small" color="secondary" label="Internal transfer" variant="outlined" />
+                    ) : transaction.pass_through_link?.role === 'funding' ? (
+                      <Chip size="small" color="secondary" label="Pass-through funding" variant="outlined" />
+                    ) : transaction.pass_through_link?.role === 'primary' ? (
+                      <Chip
+                        size="small"
+                        label={`Funded via ${transaction.pass_through_link.counterpart.account_name}`}
+                        variant="outlined"
+                      />
                     ) : transaction.budget_exclusion ? (
                       <Chip
                         size="small"
@@ -494,7 +508,9 @@ export default function TransactionsTable({
                 <TableCell>{transaction.accounts?.name ?? '—'}</TableCell>
                 <TableCell align="right" sx={{ whiteSpace: 'nowrap', fontWeight: 650, color: transaction.amount_cents < 0 ? 'success.main' : 'text.primary' }}>{formatCurrency(transaction.amount_cents)}</TableCell>
                 <TableCell>
-                  {transaction.transaction_split_count > 0 ? <Chip size="small" color="secondary" variant="outlined" label={`${transaction.transaction_split_count} splits`} />
+                  {transaction.pass_through_link?.role === 'funding' ? (
+                    <Chip size="small" variant="outlined" label="Excluded" />
+                  ) : transaction.transaction_split_count > 0 ? <Chip size="small" color="secondary" variant="outlined" label={`${transaction.transaction_split_count} splits`} />
                     : transaction.category_id ? categories.find((category) => category.id === transaction.category_id)?.name ?? 'Category unavailable'
                     : transaction.credit_card_payment_link || transaction.internal_transfer_link || transaction.budget_exclusion
                       ? <Chip size="small" variant="outlined" label="Excluded" />

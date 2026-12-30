@@ -35,6 +35,7 @@ export async function POST(request: NextRequest) {
     { data: transaction, error: transactionError },
     { data: existingCcLinks, error: ccLinksError },
     { data: existingTransferLinks, error: transferLinksError },
+    { data: existingPassThroughFundingLinks, error: passThroughLinksError },
   ] = await Promise.all([
     serviceSupabase
       .from('transactions')
@@ -58,16 +59,27 @@ export async function POST(request: NextRequest) {
         `source_transaction_id.eq.${payload.transaction_id},destination_transaction_id.eq.${payload.transaction_id}`
       )
       .limit(1),
+    serviceSupabase
+      .from('pass_through_payment_links')
+      .select('id')
+      .eq('household_id', household.id)
+      .eq('funding_transaction_id', payload.transaction_id)
+      .limit(1),
   ]);
 
-  const lookupError = transactionError ?? ccLinksError ?? transferLinksError;
+  const lookupError =
+    transactionError ?? ccLinksError ?? transferLinksError ?? passThroughLinksError;
   if (lookupError) {
     return NextResponse.json({ error: lookupError.message }, { status: 500 });
   }
   if (!transaction) {
     return NextResponse.json({ error: 'Transaction not found.' }, { status: 404 });
   }
-  if ((existingCcLinks ?? []).length > 0 || (existingTransferLinks ?? []).length > 0) {
+  if (
+    (existingCcLinks ?? []).length > 0 ||
+    (existingTransferLinks ?? []).length > 0 ||
+    (existingPassThroughFundingLinks ?? []).length > 0
+  ) {
     return NextResponse.json(
       { error: 'This transaction is already part of a linked payment or transfer.' },
       { status: 409 }
