@@ -25,11 +25,12 @@ import {
 } from '@mui/icons-material';
 import { centsToDollars } from '@/lib/money';
 import { monthOptions } from '@/lib/constantPeriods';
-import type { Category, RecurringValue, Tag } from '@/types/database';
+import { getPlanningBehavior } from '@/lib/budgetPlanning';
+import type { Category, RecurringFrequency, RecurringPlanningRole, RecurringValue, Tag } from '@/types/database';
 
 type ServerAction = (formData: FormData) => void | Promise<void>;
 type CategoryOption = Pick<Category, 'id' | 'name'>;
-type GroupOption = Pick<Category, 'id' | 'name' | 'target_percent'>;
+type GroupOption = Pick<Category, 'id' | 'name' | 'target_percent' | 'planning_behavior' | 'group_key' | 'is_income'>;
 type FixedOption = Pick<RecurringValue, 'id' | 'name'>;
 type DialogRenderer = (closeDialog: () => void) => ReactNode;
 
@@ -154,11 +155,23 @@ interface GroupTargetDialogButtonProps {
 export function GroupTargetDialogButton({ action, householdId, group }: GroupTargetDialogButtonProps) {
   const renderForm = (closeDialog: () => void) => (
     <Box component="form" action={action} onSubmit={() => closeAfterSubmit(closeDialog)}>
-      <DialogTitle>Edit Group Target</DialogTitle>
+      <DialogTitle>Edit Budget Group</DialogTitle>
       <DialogContent sx={dialogContentSx}>
         <input type="hidden" name="householdId" value={householdId} />
         <input type="hidden" name="categoryId" value={group.id} />
         <TextField value={group.name} label="Group" size="small" disabled />
+        <TextField
+          select
+          name="planningBehavior"
+          label="Planning behavior"
+          size="small"
+          defaultValue={getPlanningBehavior(group)}
+          helperText="Tracking-only groups are excluded from recurring budgets."
+        >
+          <MenuItem value="recurring">Recurring spending</MenuItem>
+          <MenuItem value="savings">Savings commitment</MenuItem>
+          <MenuItem value="tracking">Track spending only</MenuItem>
+        </TextField>
         <TextField
           name="targetPercent"
           label="Target percent of income"
@@ -227,7 +240,7 @@ export function CategoryDialogButton({
         </TextField>
         <TextField
           name="amount"
-          label="Monthly budget"
+          label="Monthly budget (for recurring groups)"
           size="small"
           defaultValue={centsToDollars(category?.amount_cents ?? 0).toFixed(2)}
           inputProps={{ inputMode: 'decimal' }}
@@ -310,8 +323,13 @@ interface RecurringValueDialogButtonProps {
   year: number;
   startMonth: number;
   categories: CategoryOption[];
+  planning?: boolean;
   value?: Pick<RecurringValue, 'id' | 'name' | 'category_id' | 'billing_frequency'> & {
     effective_bill_amount_cents: number;
+    effective_billing_frequency: RecurringFrequency;
+    planning_role: RecurringPlanningRole;
+    include_in_baseline: boolean;
+    estimate_specified: boolean;
   };
 }
 
@@ -323,11 +341,19 @@ export function RecurringValueDialogButton({
   year,
   startMonth,
   categories,
+  planning = false,
   value,
 }: RecurringValueDialogButtonProps) {
+  const [planningRole, setPlanningRole] = useState<RecurringPlanningRole>(value?.planning_role ?? 'none');
+  const [frequency, setFrequency] = useState<RecurringFrequency>(value?.effective_billing_frequency ?? 'monthly');
+  const [amount, setAmount] = useState(
+    value?.planning_role === 'variable_income' && !value.estimate_specified
+      ? ''
+      : centsToDollars(value?.effective_bill_amount_cents ?? 0).toFixed(2)
+  );
   const renderForm = (closeDialog: () => void) => (
     <Box component="form" action={action} onSubmit={() => closeAfterSubmit(closeDialog)}>
-      <DialogTitle>{mode === 'edit' ? 'Edit Recurring Item' : 'Add Recurring Item'}</DialogTitle>
+      <DialogTitle>{planning ? (mode === 'edit' ? 'Edit Planning Assumption' : 'Add Planning Assumption') : (mode === 'edit' ? 'Edit Recurring Item' : 'Add Recurring Item')}</DialogTitle>
       <DialogContent sx={dialogContentSx}>
         <input type="hidden" name="householdId" value={householdId} />
         <input type="hidden" name="year" value={year} />
@@ -336,28 +362,50 @@ export function RecurringValueDialogButton({
         <TextField
           select
           name="categoryId"
-          label="Category"
+          label="Category (optional)"
           size="small"
-          defaultValue={value?.category_id ?? categories[0]?.id ?? ''}
-          required
+          defaultValue={value?.category_id ?? ''}
         >
+          <MenuItem value="">None</MenuItem>
           {categories.map((category) => (
             <MenuItem key={category.id} value={category.id}>
               {category.name}
             </MenuItem>
           ))}
         </TextField>
-        <TextField select name="billingFrequency" label="Billing" size="small" defaultValue={value?.billing_frequency ?? 'monthly'}>
-          <MenuItem value="monthly">Monthly</MenuItem>
+        {planning ? <TextField select name="planningRole" label="Use in financial plan" size="small" value={planningRole}
+          onChange={(event) => {
+            const nextRole = event.target.value as RecurringPlanningRole;
+            if ((nextRole === 'variable_income') !== (planningRole === 'variable_income')) setAmount('');
+            if (nextRole === 'variable_income') setFrequency('yearly');
+            setPlanningRole(nextRole);
+          }}>
+          <MenuItem value="none">Not used in income or savings planning</MenuItem>
+          <MenuItem value="regular_income">Regular income</MenuItem>
+          <MenuItem value="variable_income">Variable income estimate</MenuItem>
+          <MenuItem value="savings">Planned cash savings</MenuItem>
+        </TextField> : <input type="hidden" name="planningRole" value="none" />}
+        {planning && planningRole === 'regular_income' ? (
+          <FormControlLabel control={<Checkbox name="includeInBaseline" defaultChecked={value?.include_in_baseline ?? false} />}
+            label="Count as core income" />
+        ) : null}
+        <TextField select name="billingFrequency" label="Frequency" size="small" value={frequency}
+          onChange={(event) => setFrequency(event.target.value as RecurringFrequency)}>
+          <MenuItem value="weekly" disabled={planningRole === 'variable_income'}>Weekly</MenuItem>
+          <MenuItem value="biweekly" disabled={planningRole === 'variable_income'}>Biweekly</MenuItem>
+          <MenuItem value="twice_monthly" disabled={planningRole === 'variable_income'}>Twice monthly</MenuItem>
+          <MenuItem value="monthly" disabled={planningRole === 'variable_income'}>Monthly</MenuItem>
+          <MenuItem value="quarterly" disabled={planningRole === 'variable_income'}>Quarterly</MenuItem>
           <MenuItem value="yearly">Yearly</MenuItem>
         </TextField>
         <TextField
           name="amount"
-          label="Bill amount"
+          label={planningRole === 'variable_income' ? 'Annual net estimate (optional)' : 'Amount per occurrence'}
           size="small"
-          defaultValue={centsToDollars(value?.effective_bill_amount_cents ?? 0).toFixed(2)}
+          value={amount}
+          onChange={(event) => setAmount(event.target.value)}
           inputProps={{ inputMode: 'decimal' }}
-          required
+          required={planningRole !== 'variable_income'}
         />
         <TextField select name="startMonth" label="Effective from" size="small" defaultValue={startMonth}>
           {monthOptions.map((month) => (
@@ -394,7 +442,7 @@ export function RecurringValueDialogButton({
   }
 
   return (
-    <SettingsDialogButton mode="add" label="Add recurring">
+    <SettingsDialogButton mode="add" label={planning ? 'Add assumption' : 'Add recurring'}>
       {renderForm}
     </SettingsDialogButton>
   );

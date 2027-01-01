@@ -1,13 +1,18 @@
 import { getMonthlyPlanningAmountCents, resolveRecurringValueAmount } from './constantPeriods';
-import type { RecurringValue, RecurringValueDependency, RecurringValuePeriod } from '@/types/database';
+import type { RecurringFrequency, RecurringPlanningRole, RecurringValue, RecurringValueDependency, RecurringValuePeriod } from '@/types/database';
 
 interface EffectiveRecurringValue extends RecurringValue {
   effective_bill_amount_cents: number;
   effective_fixed_amount_cents: number;
   effective_start_month: number | null;
+  effective_start_year: number | null;
+  effective_billing_frequency: RecurringFrequency;
+  planning_role: RecurringPlanningRole;
+  include_in_baseline: boolean;
+  estimate_specified: boolean;
 }
 
-export interface ResolvedRecurringValue extends RecurringValue {
+export interface ResolvedRecurringValue extends EffectiveRecurringValue {
   effective_bill_amount_cents: number;
   calculated_amount_cents: number;
   effective_fixed_amount_cents: number;
@@ -34,10 +39,16 @@ export function resolveRecurringValues(
         effective_bill_amount_cents: value.amount_cents,
         effective_fixed_amount_cents: monthlyAmountCents,
         effective_start_month: null,
+        effective_start_year: null,
+        effective_billing_frequency: value.billing_frequency,
+        planning_role: 'none',
+        include_in_baseline: false,
+        estimate_specified: true,
       };
     }
 
     const resolvedAmount = resolveRecurringValueAmount(value.id, value.amount_cents, periods, year, month);
+    const frequency = resolvedAmount.period?.billing_frequency ?? value.billing_frequency;
 
     return {
       ...value,
@@ -45,9 +56,14 @@ export function resolveRecurringValues(
       effective_bill_amount_cents: resolvedAmount.amount_cents,
       effective_fixed_amount_cents: getMonthlyPlanningAmountCents(
         resolvedAmount.amount_cents,
-        value.billing_frequency
+        frequency
       ),
       effective_start_month: resolvedAmount.effective_start_month,
+      effective_start_year: resolvedAmount.period?.year ?? null,
+      effective_billing_frequency: frequency,
+      planning_role: resolvedAmount.period?.planning_role ?? 'none',
+      include_in_baseline: resolvedAmount.period?.include_in_baseline ?? false,
+      estimate_specified: resolvedAmount.period?.estimate_specified ?? true,
     };
   });
   const valuesById = new Map(effectiveValues.map((value) => [value.id, value]));

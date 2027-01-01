@@ -5,9 +5,39 @@ import { parseCurrencyToCents } from '@/lib/money';
 import { getSupersededPeriodIds } from '@/lib/constantPeriods';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
 import { hasSupabaseEnv } from '@/lib/supabaseEnv';
+import { getCurrentHousehold } from '@/lib/households';
+import { getPlanningBehavior } from '@/lib/budgetPlanning';
+import { getIncomeSourceMatchKeys } from '@/lib/incomeSourceSuggestions';
+import { createServiceSupabaseClient } from '@/lib/supabaseService';
 
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const RGB_COLOR_PATTERN = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i;
+const RECURRING_FREQUENCIES = new Set(['weekly', 'biweekly', 'twice_monthly', 'monthly', 'quarterly', 'yearly']);
+const RECURRING_PLANNING_ROLES = new Set(['none', 'regular_income', 'variable_income', 'savings']);
+
+function getRecurringPlanningInput(formData: FormData) {
+  const planningRole = getOptionalString(formData, 'planningRole') ?? 'none';
+  const billingFrequency = getRequiredString(formData, 'billingFrequency');
+  const amount = getOptionalString(formData, 'amount');
+  if (!RECURRING_PLANNING_ROLES.has(planningRole) || !RECURRING_FREQUENCIES.has(billingFrequency)) {
+    throw new Error('Invalid recurring planning settings');
+  }
+  if (planningRole === 'variable_income' && billingFrequency !== 'yearly') {
+    throw new Error('Variable income estimates must be annual');
+  }
+  if (amount === null && planningRole !== 'variable_income') {
+    throw new Error('Enter an amount');
+  }
+  const amountCents = amount === null ? 0 : parseCurrencyToCents(amount);
+  if (planningRole !== 'none' && amountCents < 0) throw new Error('Planning amounts cannot be negative');
+  return {
+    billing_frequency: billingFrequency,
+    planning_role: planningRole,
+    include_in_baseline: planningRole === 'regular_income' && formData.get('includeInBaseline') === 'on',
+    estimate_specified: planningRole !== 'variable_income' || amount !== null,
+    amount_cents: amountCents,
+  };
+}
 
 function getRequiredString(formData: FormData, key: string): string {
   const value = formData.get(key);
@@ -284,11 +314,15 @@ export async function updateCategoryGroupTarget(formData: FormData) {
   const categoryId = getRequiredString(formData, 'categoryId');
   const householdId = getRequiredString(formData, 'householdId');
   const targetPercent = getOptionalPercent(formData, 'targetPercent');
+  const planningBehavior = getRequiredString(formData, 'planningBehavior');
+  if (!['recurring', 'savings', 'tracking'].includes(planningBehavior)) {
+    throw new Error('Invalid group planning behavior');
+  }
   const supabase = await createServerSupabaseClient();
 
   const { error } = await supabase
     .from('categories')
-    .update({ target_percent: targetPercent })
+    .update({ target_percent: targetPercent, planning_behavior: planningBehavior })
     .eq('id', categoryId)
     .eq('household_id', householdId)
     .eq('is_group', true);
@@ -297,6 +331,42 @@ export async function updateCategoryGroupTarget(formData: FormData) {
     throw new Error(error.message);
   }
 
+  revalidateSettingsPaths();
+}
+
+export async function updateReserveSettings(formData: FormData) {
+  const householdId = getRequiredString(formData, 'householdId');
+  const enabled = formData.get('reserveEnabled') === 'on';
+  const months = Number(getRequiredString(formData, 'reserveMonths'));
+  const groupIds = Array.from(new Set(formData.getAll('reserveGroupId').filter(
+    (value): value is string => typeof value === 'string' && value.length > 0
+  )));
+  if (!Number.isInteger(months) || months < 1 || months > 120) {
+    throw new Error('Reserve duration must be between 1 and 120 months');
+  }
+  if (enabled && groupIds.length === 0) {
+    throw new Error('Choose at least one group to protect');
+  }
+  const supabase = await createServerSupabaseClient();
+  const household = await getCurrentHousehold(supabase);
+  if (!household || household.id !== householdId) {
+    throw new Error('Household not found');
+  }
+  if (groupIds.length) {
+    const { data: groups, error } = await supabase.from('categories')
+      .select('id, name, is_income, group_key, planning_behavior')
+      .eq('household_id', householdId).eq('is_group', true).in('id', groupIds);
+    if (error) throw new Error(error.message);
+    if (groups.length !== groupIds.length || groups.some((group) => getPlanningBehavior(group) !== 'recurring')) {
+      throw new Error('Choose recurring spending groups from this household');
+    }
+  }
+  const { error } = await supabase.from('households').update({
+    reserve_enabled: enabled,
+    reserve_months: months,
+    reserve_group_ids: groupIds,
+  }).eq('id', householdId);
+  if (error) throw new Error(error.message);
   revalidateSettingsPaths();
 }
 
@@ -324,15 +394,10 @@ export async function updateFixedRecurringValue(formData: FormData) {
   const householdId = getRequiredString(formData, 'householdId');
   const year = getRequiredYear(formData);
   const startMonth = getRequiredMonth(formData);
-  const billingFrequency = getRequiredString(formData, 'billingFrequency');
-  const amountCents = parseCurrencyToCents(getRequiredString(formData, 'amount'));
+  const planningInput = getRecurringPlanningInput(formData);
   const name = getOptionalString(formData, 'name');
   const categoryId = getOptionalString(formData, 'categoryId');
   const supabase = await createServerSupabaseClient();
-
-  if (billingFrequency !== 'monthly' && billingFrequency !== 'yearly') {
-    throw new Error('Invalid billing frequency');
-  }
 
   const { data: recurringValue, error: recurringValueError } = await supabase
     .from('recurring_values')
@@ -367,15 +432,13 @@ export async function updateFixedRecurringValue(formData: FormData) {
     }
   }
 
-  const recurringValueUpdates: Record<string, string> = {
-    billing_frequency: billingFrequency,
-  };
+  const recurringValueUpdates: Record<string, string | null> = {};
 
   if (name) {
     recurringValueUpdates.name = name;
   }
 
-  if (categoryId) {
+  if (formData.has('categoryId')) {
     recurringValueUpdates.category_id = categoryId;
   }
 
@@ -396,7 +459,7 @@ export async function updateFixedRecurringValue(formData: FormData) {
       recurring_value_id: recurringValueId,
       year,
       start_month: startMonth,
-      amount_cents: amountCents,
+      ...planningInput,
     },
     { onConflict: 'household_id,recurring_value_id,year,start_month' }
   );
@@ -684,34 +747,87 @@ export async function createCategory(formData: FormData) {
   revalidateSettingsPaths();
 }
 
+export async function labelIncomeDeposits(formData: FormData) {
+  const householdId = getRequiredString(formData, 'householdId');
+  const sourceName = getOptionalString(formData, 'sourceName');
+  const categoryId = getOptionalString(formData, 'categoryId');
+  const ids = formData.getAll('transactionId').filter((id): id is string => typeof id === 'string');
+  if (!ids.length || (!sourceName && !categoryId)) return;
+  await getCurrentUserId();
+  const supabase = await createServerSupabaseClient();
+  const household = await getCurrentHousehold(supabase);
+  if (household?.id !== householdId) throw new Error('Household not found');
+
+  if (categoryId) {
+    const { data: category, error } = await supabase.from('categories').select('id')
+      .eq('id', categoryId).eq('household_id', householdId).eq('is_group', false).maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!category) throw new Error('Category not found');
+  }
+
+  for (let index = 0; index < ids.length; index += 100) {
+    const batch = ids.slice(index, index + 100);
+    const [transactions, assigned, splits] = await Promise.all([
+      supabase.from('transactions').select('id, category_id, merchant_name, description')
+        .eq('household_id', householdId).eq('pending', false).lt('amount_cents', 0).in('id', batch),
+      supabase.from('transaction_income_sources').select('transaction_id').eq('household_id', householdId).in('transaction_id', batch),
+      supabase.from('transaction_splits').select('transaction_id').in('transaction_id', batch),
+    ]);
+    const loadError = transactions.error ?? assigned.error ?? splits.error;
+    if (loadError) throw new Error(loadError.message);
+    const rows = transactions.data ?? [];
+
+    // Only blanks are filled, so choices made since the page loaded are kept.
+    if (categoryId) {
+      const splitIds = new Set((splits.data ?? []).map((row) => row.transaction_id));
+      const uncategorized = rows.filter((row) => !row.category_id && !splitIds.has(row.id)).map((row) => row.id);
+      if (uncategorized.length) {
+        const { error } = await createServiceSupabaseClient().from('transactions')
+          .update({ category_id: categoryId }).eq('household_id', householdId).is('category_id', null).in('id', uncategorized);
+        if (error) throw new Error(error.message);
+      }
+    }
+
+    const labeled = new Set((assigned.data ?? []).map((row) => row.transaction_id));
+    for (const transaction of sourceName ? rows.filter((row) => !labeled.has(row.id)) : []) {
+      const { error } = await supabase.rpc('set_transaction_income_source', {
+        target_household_id: householdId,
+        target_transaction_id: transaction.id,
+        source_name: sourceName,
+        match_keys: getIncomeSourceMatchKeys(transaction.merchant_name, transaction.description),
+      });
+      if (error) throw new Error(error.message);
+    }
+  }
+
+  revalidatePath('/settings');
+  revalidatePath('/transactions');
+  revalidatePath('/budget');
+}
+
 export async function createRecurringValue(formData: FormData) {
   const householdId = getRequiredString(formData, 'householdId');
-  const categoryId = getRequiredString(formData, 'categoryId');
+  const categoryId = getOptionalString(formData, 'categoryId');
   const name = getRequiredString(formData, 'name');
   const year = getRequiredYear(formData);
   const startMonth = getRequiredMonth(formData);
-  const billingFrequency = getRequiredString(formData, 'billingFrequency');
-  const amountCents = parseCurrencyToCents(getRequiredString(formData, 'amount'));
+  const planningInput = getRecurringPlanningInput(formData);
   const userId = await getCurrentUserId();
   const supabase = await createServerSupabaseClient();
 
-  if (billingFrequency !== 'monthly' && billingFrequency !== 'yearly') {
-    throw new Error('Invalid billing frequency');
-  }
-
-  const { data: category, error: categoryError } = await supabase
+  const { data: category, error: categoryError } = categoryId ? await supabase
     .from('categories')
     .select('id')
     .eq('id', categoryId)
     .eq('household_id', householdId)
     .eq('is_group', false)
-    .single();
+    .single() : { data: null, error: null };
 
   if (categoryError) {
     throw new Error(categoryError.message);
   }
 
-  if (!category) {
+  if (categoryId && !category) {
     throw new Error('Category not found');
   }
 
@@ -722,9 +838,9 @@ export async function createRecurringValue(formData: FormData) {
       household_id: householdId,
       category_id: categoryId,
       name,
-      amount_cents: amountCents,
+      amount_cents: planningInput.amount_cents,
       kind: 'fixed',
-      billing_frequency: billingFrequency,
+      billing_frequency: planningInput.billing_frequency,
       is_active: true,
     })
     .select('id')
@@ -739,7 +855,7 @@ export async function createRecurringValue(formData: FormData) {
     recurring_value_id: recurringValue.id,
     year,
     start_month: startMonth,
-    amount_cents: amountCents,
+    ...planningInput,
   });
 
   if (periodError) {

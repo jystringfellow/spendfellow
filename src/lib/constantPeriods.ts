@@ -1,4 +1,4 @@
-import type { CategoryBudgetPeriod, RecurringValuePeriod } from '@/types/database';
+import type { CategoryBudgetPeriod, RecurringFrequency, RecurringValuePeriod } from '@/types/database';
 
 export interface ResolvedPeriodAmount<TPeriod> {
   amount_cents: number;
@@ -29,9 +29,13 @@ export const monthOptions = [
 
 export function getMonthlyPlanningAmountCents(
   amountCents: number,
-  billingFrequency: 'monthly' | 'yearly'
+  billingFrequency: RecurringFrequency
 ): number {
-  return billingFrequency === 'yearly' ? Math.round(amountCents / 12) : amountCents;
+  return Math.round(amountCents * getAnnualFrequency(billingFrequency) / 12);
+}
+
+export function getAnnualFrequency(frequency: RecurringFrequency): number {
+  return { weekly: 52, biweekly: 26, twice_monthly: 24, monthly: 12, quarterly: 4, yearly: 1 }[frequency];
 }
 
 export function clampMonth(month: number): number {
@@ -90,14 +94,16 @@ export function resolveRecurringValueAmount(
   year: number,
   month: number
 ): ResolvedPeriodAmount<RecurringValuePeriod> {
-  const period = periods
+  const latest = periods
     .filter(
       (candidate) =>
         candidate.recurring_value_id === recurringValueId &&
-        candidate.year === year &&
-        candidate.start_month <= month
+        (candidate.year < year || (candidate.year === year && candidate.start_month <= month))
     )
-    .sort((a, b) => b.start_month - a.start_month)[0];
+    .sort((a, b) => b.year - a.year || b.start_month - a.start_month)[0];
+  // Expected income and savings continue into later years; other recurring changes apply to their year only.
+  const carriesForward = Boolean(latest?.planning_role) && latest.planning_role !== 'none';
+  const period = latest && (latest.year === year || carriesForward) ? latest : undefined;
 
   return {
     amount_cents: period?.amount_cents ?? fallbackAmountCents,

@@ -30,6 +30,7 @@ import {
   type RolloverCategoryBalance,
 } from '@/lib/categoryBalances';
 import { resolveCategoryLayout } from '@/lib/categoryLayouts';
+import { getGroupBudgetCents, getPlanningBehavior, getReservePlanning, type PlanningBehavior } from '@/lib/budgetPlanning';
 import { resolveCategoryBudgetAmount } from '@/lib/constantPeriods';
 import { groupBudgetLines, type BudgetLineGroup } from '@/lib/budgetLineGrouping';
 import { getCurrentHousehold } from '@/lib/households';
@@ -81,6 +82,7 @@ interface CategorySection {
   color: string;
   headerColor: string;
   role: BudgetSectionRole;
+  planningBehavior: PlanningBehavior;
   targetPercent: number | null;
   categories: Category[];
 }
@@ -206,6 +208,7 @@ function getCategorySections(categories: Category[], layoutPeriods: CategoryLayo
         color: presentation.color,
         headerColor: presentation.headerColor,
         role: getSectionRole(group),
+        planningBehavior: getPlanningBehavior(group),
         targetPercent: group.target_percent == null ? null : Number(group.target_percent),
         order: presentation.order,
         categories: childCategories
@@ -234,6 +237,7 @@ function getCategorySections(categories: Category[], layoutPeriods: CategoryLayo
       color: '#eeeeee',
       headerColor: '#d9d9d9',
       role: 'expense',
+      planningBehavior: 'recurring',
       targetPercent: null,
       order: 9999,
       categories: orphanCategories,
@@ -283,19 +287,9 @@ function getSheetCategoryName(category: Category, section: CategorySection): str
   return category.name;
 }
 
-function getSectionRole(sectionOrCategory: Pick<Category, 'name' | 'group_key' | 'is_income'>): CategorySection['role'] {
-  const name = sectionOrCategory.name.toLowerCase();
-  const groupKey = sectionOrCategory.group_key?.toLowerCase();
-
-  if (sectionOrCategory.is_income || groupKey === 'income' || name.includes('income')) {
-    return 'income';
-  }
-
-  if (groupKey === 'savings' || name.includes('savings')) {
-    return 'savings';
-  }
-
-  return 'expense';
+function getSectionRole(group: Category): CategorySection['role'] {
+  const behavior = getPlanningBehavior(group);
+  return behavior === 'income' ? 'income' : behavior === 'savings' ? 'savings' : 'expense';
 }
 
 function getMonthlyLineTitle(line: MonthlyDetailLine): string {
@@ -625,6 +619,27 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
       adjustment.effective_date >= startDate && adjustment.effective_date <= endDate
   );
   const accountSummaries = (accountRows ?? []) as Account[];
+  const reserveGroupIds = household?.reserve_group_ids ?? [];
+  const visibleRecurringGroupIds = new Set(
+    resolveCategoryLayout(categories, categoryLayouts, selectedYear, selectedMonth)
+      .filter((layout) => layout.isVisible && layout.category.is_group && getPlanningBehavior(layout.category) === 'recurring')
+      .map((layout) => layout.category.id)
+  );
+  const reserve = household?.reserve_enabled && reserveGroupIds.length > 0 &&
+    reserveGroupIds.every((id) => visibleRecurringGroupIds.has(id))
+    ? getReservePlanning(
+        accountSummaries,
+        reserveGroupIds.reduce((total, id) => total + getGroupBudgetCents(
+          id, categories, categoryLayouts, categoryBudgetPeriods, selectedYear, selectedMonth
+        ), 0),
+        household.reserve_months ?? 12
+      )
+    : null;
+  const trackingLabel = !reserve?.complete
+    ? 'Tracked spending'
+    : reserve.shortfallCents > 0
+      ? `${formatCurrency(reserve.shortfallCents)} below reserve`
+      : `${formatCurrency(reserve.capacityCents)} available above reserve`;
   const balanceSnapshots = (balanceSnapshotRows ?? []) as AccountBalanceSnapshot[];
   const balanceSummaries = getMonthlyBalanceSummaries(
     accountSummaries,
@@ -852,12 +867,6 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
   );
   const monthlyCashFlowCents = monthlyIncomeCents - monthlyExpenseCents;
   const monthlySavingsRate = monthlyIncomeCents === 0 ? null : monthlySavingsCents / monthlyIncomeCents;
-  const liquidBalanceCents =
-    (balanceSummaries.find((summary) => summary.key === 'checking')?.balanceCents ?? 0) +
-    (balanceSummaries.find((summary) => summary.key === 'savings')?.balanceCents ?? 0) +
-    (balanceSummaries.find((summary) => summary.key === 'ccDebt')?.balanceCents ?? 0);
-  const bigWantsCapacityCents = liquidBalanceCents - needsBudgetCents * 12;
-
   return (
     <Container maxWidth={false} disableGutters sx={{ bgcolor: '#f8fafd', color: '#202124', minHeight: '100vh', pb: 8 }}>
       <Box sx={{ px: 2, pt: 1.5, pb: 1, bgcolor: '#f8fafd' }}>
@@ -930,7 +939,7 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
                   </TableRow>
                 ))}
                 {summaryExpenseSections.map((section) => {
-                  const isBigWants = section.id === bigWantsSummarySection?.id;
+                  const isTrackingOnly = section.planningBehavior === 'tracking';
                   const sectionMonthTotals = MONTHS.map((_month, monthIndex) => {
                     const monthSection = sectionsByMonth[monthIndex].find(
                       (candidate) => candidate.id === section.id
@@ -991,7 +1000,7 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
                           {getAverageIncomePercentage(sectionMonthTotals, incomeMonthTotals, sectionPercentageSign)}
                         </TableCell>
                       </TableRow>
-                      {isBigWants ? section.categories.map((category) => {
+                      {isTrackingOnly ? section.categories.map((category) => {
                         const monthlyActuals = MONTHS.map((_month, monthIndex) =>
                           getActualCents(spendingByCategoryMonth, category.id, monthIndex + 1)
                         );
@@ -1329,7 +1338,7 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
                 <TableRow>
                   {sections.map((section) => (
                     <Fragment key={`${section.id}:budgets`}>
-                      {section.id === bigWantsSummarySection?.id ? (
+                      {section.planningBehavior === 'tracking' ? (
                         <TableCell
                           align="center"
                           colSpan={section.categories.length}
@@ -1339,8 +1348,9 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
                             bgcolor: '#d9d9d9',
                             fontWeight: 700,
                           }}
+                          title={reserve?.complete ? 'Based on current balances. This is not a budget or a spending target.' : undefined}
                         >
-                          {formatCurrency(bigWantsCapacityCents)}
+                          {trackingLabel}
                         </TableCell>
                       ) : (
                         section.categories.map((category) => {
@@ -1536,17 +1546,17 @@ export default async function BudgetsPage({ searchParams: searchParamsPromise }:
                               ...getCellBorderSx(),
                               ...getStickyCellSx('bottom', 0, 3),
                               bgcolor:
-                                section.role === 'expense'
+                                section.role === 'expense' && section.planningBehavior !== 'tracking'
                                   ? remaining < 0
                                     ? '#f4cccc'
                                     : '#d9ead3'
                                   : calculatedValue
                                     ? '#d9ead3'
                                     : '#444',
-                              borderColor: section.role !== 'expense' && !calculatedValue ? '#444' : '#000',
+                              borderColor: (section.role !== 'expense' && !calculatedValue) || section.planningBehavior === 'tracking' ? '#444' : '#000',
                             }}
                           >
-                            {section.role === 'expense' ? formatCurrency(remaining) : calculatedValue}
+                            {section.planningBehavior === 'tracking' ? null : section.role === 'expense' ? formatCurrency(remaining) : calculatedValue}
                           </TableCell>
                         );
                       })}
