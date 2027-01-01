@@ -32,6 +32,7 @@ import { inferDefaultBudgetExclusionReason } from '@/lib/transactionLedger';
 import type { BudgetTransactionGroup, Category, Tag } from '@/types/database';
 import TagAutocomplete from './TagAutocomplete';
 import BudgetGroupPicker from './BudgetGroupPicker';
+import IncomeSourceControl from './IncomeSourceControl';
 import CategoryPicker from './CategoryPicker';
 import CreditCardPaymentLinkButton from './CreditCardPaymentLinkButton';
 import FunMoneyAllocationButton from './FunMoneyAllocationButton';
@@ -739,6 +740,10 @@ export default function CategorizationModeButton({
                   <Chip size="small" label={currentTransaction.pending ? 'Pending' : 'Posted'} />
                 </Stack>
               </Box>
+
+              {currentTransaction.amount_cents < 0 && !currentTransaction.pending ? (
+                <IncomeSourceControl key={currentTransaction.id} transactionId={currentTransaction.id} />
+              ) : null}
 
               {accounts && currentTransaction.source === 'manual' ? (
                 <Box>

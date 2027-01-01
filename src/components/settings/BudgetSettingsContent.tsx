@@ -19,12 +19,15 @@ import { redirect } from 'next/navigation';
 import Link from '@/components/common/Link';
 import { formatCurrency } from '@/lib/money';
 import { resolveCategoryLayout } from '@/lib/categoryLayouts';
+import { getAnnualGroupBudgetCents, getPlanningBehavior, getReservePlanning } from '@/lib/budgetPlanning';
+import { getIncomePlanForMonth, hasScenarioIncome, scenarioIncomeCents, type IncomeScenario } from '@/lib/incomePlanning';
 import {
   clampMonth,
   monthOptions,
   resolveCategoryBudgetAmount,
 } from '@/lib/constantPeriods';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
+import { loadAllRows } from '@/lib/loadAllRows';
 import { hasSupabaseEnv } from '@/lib/supabaseEnv';
 import { getCurrentHousehold } from '@/lib/households';
 import { formatFormulaDescription, resolveRecurringValues } from '@/lib/recurringValues';
@@ -63,11 +66,14 @@ import {
   seedWorkbookConstants,
   updateCategoryGroupTarget,
   updateCategorySettings,
+  updateReserveSettings,
   updateFixedRecurringValue,
   updateRecurringFormula,
   updateTag,
 } from '@/app/constants/actions';
 import type { ReactNode } from 'react';
+import ReserveSettingsForm from '@/components/settings/ReserveSettingsForm';
+import PastIncomeCard from '@/components/settings/PastIncomeCard';
 
 interface RecurringValueRow extends ResolvedRecurringValue {
   categoryName: string;
@@ -78,6 +84,7 @@ interface ConstantsPageProps {
   searchParams?: {
     year?: string;
     month?: string;
+    scenario?: string;
   };
   embedded?: boolean;
   section?: 'budget' | 'recurring' | 'tags';
@@ -124,7 +131,7 @@ function getTotalBudgetCents(
 }
 
 function isIncomeGroup(group: Category): boolean {
-  return group.group_key === 'income' || group.name.toLowerCase().includes('income');
+  return getPlanningBehavior(group) === 'income';
 }
 
 function isBudgetGroup(group: Category): boolean {
@@ -167,6 +174,8 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
   const now = new Date();
   const selectedYear = Number(searchParams?.year) || now.getFullYear();
   const selectedMonth = clampMonth(Number(searchParams?.month) || now.getMonth() + 1);
+  const scenario: IncomeScenario = searchParams?.scenario === 'baseline' || searchParams?.scenario === 'projected'
+    ? searchParams.scenario : 'regular';
 
   if (!hasSupabaseEnv()) {
     const content = (
@@ -228,15 +237,18 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
           .select('*')
           .eq('household_id', household.id)
           .eq('year', selectedYear),
-        supabase
+        loadAllRows<RecurringValuePeriod>((from, to) => supabase
           .from('recurring_value_periods')
           .select('*')
           .eq('household_id', household.id)
-          .eq('year', selectedYear),
+          .lte('year', selectedYear)
+          .order('id')
+          .range(from, to)).then((data) => ({ data, error: null as { message: string } | null })),
         supabase.from('tags').select('*').eq('household_id', household.id).order('name', { ascending: true }),
         supabase.from('accounts').select('*').eq('household_id', household.id).eq('is_active', true),
       ])
     : [
+        { data: [], error: null },
         { data: [], error: null },
         { data: [], error: null },
         { data: [], error: null },
@@ -301,7 +313,15 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
   const budgetGroups = groups.filter(isBudgetGroup);
   const transferGroups = groups.filter((group) => !isBudgetGroup(group));
   const childCategories = effectiveCategories.filter((category) => !category.is_group);
-  const totalBudgetCents = getTotalBudgetCents(budgetGroups, effectiveCategories, categoryPeriods, selectedYear, selectedMonth);
+  const recurringGroups = budgetGroups.filter((group) => getPlanningBehavior(group) === 'recurring');
+  const totalBudgetCents = getTotalBudgetCents(recurringGroups, effectiveCategories, categoryPeriods, selectedYear, selectedMonth);
+  const annualBudgetCents = categories.filter((group) => group.is_group && getPlanningBehavior(group) === 'recurring').reduce((total, group) =>
+    total + getAnnualGroupBudgetCents(group.id, categories, categoryLayouts, categoryPeriods, selectedYear), 0);
+  const reserveGroupIds = household?.reserve_group_ids ?? [];
+  const reserveGroups = recurringGroups.filter((group) => reserveGroupIds.includes(group.id));
+  const reserveSettingsValid = reserveGroupIds.length > 0 && reserveGroups.length === reserveGroupIds.length;
+  const reserveMonthlyCents = getTotalBudgetCents(reserveGroups, effectiveCategories, categoryPeriods, selectedYear, selectedMonth);
+  const reserve = getReservePlanning(accounts, reserveMonthlyCents, household?.reserve_months ?? 12);
   const hiddenBalanceAccounts = accounts.filter((account) => getAccountBalanceCategory(account) === 'hidden');
   const visibleBalanceCategories = ACCOUNT_BALANCE_CATEGORY_OPTIONS.map((option) => ({
     ...option,
@@ -316,7 +336,17 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
     effectiveCategories
   );
   const recurringInputRows = recurringRows.filter((value) => value.kind === 'fixed');
+  const ordinaryRecurringRows = recurringInputRows.filter((value) => value.planning_role === 'none');
   const recurringFormulaRows = recurringRows.filter((value) => value.kind === 'formula');
+  const monthlyPlan = getIncomePlanForMonth(recurringValues, recurringPeriods, selectedYear, selectedMonth);
+  const annualPlans = Array.from({ length: 12 }, (_, index) =>
+    getIncomePlanForMonth(recurringValues, recurringPeriods, selectedYear, index + 1));
+  const monthlyIncome = scenarioIncomeCents(monthlyPlan, scenario);
+  const annualIncome = annualPlans.reduce((sum, plan) => sum + scenarioIncomeCents(plan, scenario), 0);
+  const annualSavings = annualPlans.reduce((sum, plan) => sum + plan.savingsCents, 0);
+  const hasIncome = hasScenarioIncome(monthlyPlan, scenario);
+  const hasAnnualIncome = annualPlans.some((plan) => hasScenarioIncome(plan, scenario));
+  const unspecifiedVariable = annualPlans.some((plan) => plan.unspecifiedVariableSources > 0);
 
   const content = (
     <Box sx={{ my: embedded ? 0 : 4, '& .MuiTableCell-head': { whiteSpace: 'nowrap' }, '& .MuiTableCell-root': { fontVariantNumeric: 'tabular-nums' } }}>
@@ -385,15 +415,143 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
         {(groups.length > 0 || section === 'tags') && (
           <Box sx={{ display: 'grid', gap: 3, mt: 3 }}>
             {(!section || section === 'budget') ? (
+            <Paper component="details" open={Boolean(searchParams?.scenario)} sx={{ p: { xs: 2, sm: 3 } }}>
+              <Typography component="summary" variant="subtitle1" sx={{ cursor: 'pointer' }}>Income planning (optional)</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ my: 2 }}>
+                Compare expected take-home income with spending and savings. These estimates do not change your budget or reserve.
+              </Typography>
+              <Box component="form" sx={{ display: 'flex', flexWrap: 'wrap', gap: 1, mb: 2 }}>
+                {section ? <input type="hidden" name="section" value={section} /> : null}
+                <input type="hidden" name="year" value={selectedYear} />
+                <input type="hidden" name="month" value={selectedMonth} />
+                <TextField select name="scenario" label="Income to include" size="small" defaultValue={scenario}
+                  sx={{ minWidth: 220 }}>
+                  <MenuItem value="baseline">Core income only</MenuItem>
+                  <MenuItem value="regular">All regular income</MenuItem>
+                  <MenuItem value="projected">Regular + variable estimates</MenuItem>
+                </TextField>
+                <Button type="submit" variant="outlined">Compare</Button>
+              </Box>
+              {!hasIncome ? (
+                <Alert severity="info" sx={{ mb: 2 }}>
+                  No expected income for this choice and month. Add it under <Box component="a" href="#planning-assumptions" sx={{ color: 'inherit' }}>Expected amounts</Box> below.
+                </Alert>
+              ) : null}
+              {scenario === 'projected' && unspecifiedVariable ? (
+                <Alert severity="info" sx={{ mb: 2 }}>Some variable income estimates are unspecified and are not included.</Alert>
+              ) : null}
+              <TableContainer>
+                <Table size="small" aria-label="income and commitments">
+                  <TableHead><TableRow><TableCell>Plan</TableCell><TableCell align="right">Selected month</TableCell><TableCell align="right">{selectedYear} total</TableCell></TableRow></TableHead>
+                  <TableBody>
+                    {[
+                      ['Expected income', hasIncome ? monthlyIncome : null, hasAnnualIncome ? annualIncome : null],
+                      ['Recurring spending', totalBudgetCents, annualBudgetCents],
+                      ['Planned cash savings', monthlyPlan.savingsCents, annualSavings],
+                      ['Total recurring commitments', totalBudgetCents + monthlyPlan.savingsCents, annualBudgetCents + annualSavings],
+                      ['Surplus / shortfall', hasIncome ? monthlyIncome - totalBudgetCents - monthlyPlan.savingsCents : null, hasAnnualIncome ? annualIncome - annualBudgetCents - annualSavings : null],
+                    ].map(([label, monthly, annual]) => (
+                      <TableRow key={label as string}>
+                        <TableCell>{label}</TableCell>
+                        <TableCell align="right">{monthly === null ? '—' : formatCurrency(monthly as number)}</TableCell>
+                        <TableCell align="right">{annual === null ? '—' : formatCurrency(annual as number)}</TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                Annual amounts add up each month; other frequencies are shown as monthly averages.
+              </Typography>
+              {!monthlyPlan.savingsSources ? (
+                <Typography variant="body2" color="text.secondary">No cash savings inputs are designated for this month.</Typography>
+              ) : null}
+              {hasAnnualIncome && annualPlans.some((plan) => !hasScenarioIncome(plan, scenario)) ? (
+                <Typography variant="body2" color="text.secondary">Months without a source contribute zero to the annual income estimate.</Typography>
+              ) : null}
+              {budgetGroups.some((group) => group.target_percent !== null) ? (
+                <Box component="details" sx={{ mt: 2 }}>
+                  <Typography component="summary" variant="body2" sx={{ cursor: 'pointer' }}>Target guidelines</Typography>
+                  <Typography variant="body2" color="text.secondary">
+                    These targets are reference amounts, not required spending or reserve capacity.
+                  </Typography>
+                  <Table size="small" aria-label="income-based guidelines">
+                    <TableHead><TableRow><TableCell>Group</TableCell><TableCell align="right">Target</TableCell><TableCell align="right">Monthly guideline</TableCell><TableCell align="right">Annual guideline</TableCell></TableRow></TableHead>
+                    <TableBody>
+                      {budgetGroups.filter((group) => group.target_percent !== null).map((group) => (
+                        <TableRow key={group.id}>
+                          <TableCell>{group.name}</TableCell>
+                          <TableCell align="right">{group.target_percent}%</TableCell>
+                          <TableCell align="right">{hasIncome ? formatCurrency(monthlyIncome * (group.target_percent ?? 0) / 100) : '—'}</TableCell>
+                          <TableCell align="right">{hasAnnualIncome ? formatCurrency(annualIncome * (group.target_percent ?? 0) / 100) : '—'}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </Box>
+              ) : null}
+              {household ? (
+            <Box id="planning-assumptions" sx={{ mt: 3, scrollMarginTop: 80 }}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 1.5 }}>
+                <Typography variant="h6" component="h2">Expected amounts</Typography>
+                <RecurringValueDialogButton planning mode="add" action={createRecurringValue}
+                  householdId={household.id} year={selectedYear} startMonth={selectedMonth} categories={childCategories} />
+              </Box>
+              <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
+                Income and savings you expect. These are not recorded transactions.
+              </Typography>
+              <TableContainer>
+                <Table size="small" aria-label="planning assumptions">
+                  <TableHead><TableRow><TableCell>Name</TableCell><TableCell>Planning use</TableCell><TableCell align="right">Monthly average</TableCell><TableCell align="right">Action</TableCell></TableRow></TableHead>
+                  <TableBody>
+                    {recurringInputRows.filter((value) => value.planning_role !== 'none').map((value) => (
+                      <TableRow key={value.id}>
+                        <TableCell>{value.name}</TableCell>
+        <TableCell>{value.planning_role === 'regular_income' ? (value.include_in_baseline ? 'Regular income · core' : 'Regular income') : value.planning_role === 'variable_income' ? 'Variable income' : 'Cash savings'}</TableCell>
+                        <TableCell align="right">{value.planning_role === 'variable_income' && !value.estimate_specified ? 'Not specified' : formatCurrency(value.calculated_amount_cents)}</TableCell>
+                        <TableCell align="right"><RecurringValueDialogButton planning mode="edit" action={updateFixedRecurringValue}
+                          deleteAction={deleteRecurringValue} householdId={household.id} year={selectedYear}
+                          startMonth={selectedMonth} categories={childCategories} value={value}
+                          key={JSON.stringify([value.id, value.effective_bill_amount_cents, value.effective_billing_frequency, value.planning_role, value.include_in_baseline, value.estimate_specified])} /></TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+              {ordinaryRecurringRows.length ? (
+                <Box component="details" sx={{ mt: 2 }}>
+                  <Typography component="summary" variant="body2" sx={{ cursor: 'pointer' }}>Use an existing recurring input</Typography>
+                  <Typography variant="body2" color="text.secondary" sx={{ my: 1 }}>Choose an input and assign it a planning use; it won&apos;t be duplicated.</Typography>
+                  <Table size="small" aria-label="existing recurring inputs">
+                    <TableBody>{ordinaryRecurringRows.map((value) => (
+                      <TableRow key={value.id}>
+                        <TableCell>{value.name}</TableCell>
+                        <TableCell align="right">{formatCurrency(value.calculated_amount_cents)} / month</TableCell>
+                        <TableCell align="right"><RecurringValueDialogButton planning mode="edit" action={updateFixedRecurringValue}
+                          deleteAction={deleteRecurringValue} householdId={household.id} year={selectedYear}
+                          startMonth={selectedMonth} categories={childCategories} value={value}
+                          key={JSON.stringify([value.id, value.effective_bill_amount_cents, value.effective_billing_frequency, value.planning_role])} /></TableCell>
+                      </TableRow>
+                    ))}</TableBody>
+                  </Table>
+                </Box>
+              ) : null}
+            </Box>
+              ) : null}
+            </Paper>
+            ) : null}
+            {(!section || section === 'budget') ? (
             <Paper sx={{ p: { xs: 2, sm: 3 } }}>
-              <Typography variant="h6" component="h2" gutterBottom>
-                Budget Groups
+              <Typography variant="h6" component="h2" gutterBottom>Budget Groups</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                Targets are guidelines. Tracking-only groups are not recurring spending plans.
               </Typography>
               <TableContainer>
                 <Table size="small" aria-label="budget group targets">
                   <TableHead>
                     <TableRow>
                       <TableCell>Group</TableCell>
+                      <TableCell>Planning behavior</TableCell>
                       <TableCell align="right">Target % of Income</TableCell>
                       <TableCell align="right">Current Monthly Budget</TableCell>
                       <TableCell align="right">Annual Budget</TableCell>
@@ -409,6 +567,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                         selectedYear,
                         selectedMonth
                       );
+                      const behavior = getPlanningBehavior(group);
 
                       return (
                         <TableRow key={group.id}>
@@ -421,11 +580,12 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                           >
                             {group.name}
                           </TableCell>
+                          <TableCell>{behavior === 'recurring' ? 'Recurring spending' : behavior === 'savings' ? 'Savings commitment' : 'Track spending only'}</TableCell>
                           <TableCell align="right">
                             {group.target_percent === null ? '' : `${group.target_percent}%`}
                           </TableCell>
-                          <TableCell align="right">{formatCurrency(groupTotalCents)}</TableCell>
-                          <TableCell align="right">{formatCurrency(groupTotalCents * 12)}</TableCell>
+                          <TableCell align="right">{behavior === 'recurring' ? formatCurrency(groupTotalCents) : '—'}</TableCell>
+                          <TableCell align="right">{behavior === 'recurring' ? formatCurrency(getAnnualGroupBudgetCents(group.id, categories, categoryLayouts, categoryPeriods, selectedYear)) : '—'}</TableCell>
                           <TableCell align="right">
                             <GroupTargetDialogButton
                               action={updateCategoryGroupTarget}
@@ -437,15 +597,16 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                       );
                     })}
                     <TableRow>
-                      <TableCell sx={{ fontWeight: 700 }}>Total</TableCell>
+                      <TableCell sx={{ fontWeight: 700 }}>Recurring spending total</TableCell>
+                      <TableCell />
                       <TableCell align="right" sx={{ fontWeight: 700 }}>
-                        {budgetGroups.reduce((total, group) => total + Number(group.target_percent ?? 0), 0)}%
+                        —
                       </TableCell>
                       <TableCell align="right" sx={{ fontWeight: 700 }}>
                         {formatCurrency(totalBudgetCents)}
                       </TableCell>
                       <TableCell align="right" sx={{ fontWeight: 700 }}>
-                        {formatCurrency(totalBudgetCents * 12)}
+                        {formatCurrency(annualBudgetCents)}
                       </TableCell>
                       <TableCell />
                     </TableRow>
@@ -453,6 +614,60 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                 </Table>
               </TableContainer>
             </Paper>
+            ) : null}
+
+            {(!section || section === 'budget') && household ? (
+            <Paper sx={{ p: { xs: 2, sm: 3 } }}>
+              <Typography variant="h6" component="h2" gutterBottom>Protected Reserve &amp; Capacity</Typography>
+              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
+                Optional planning calculation using current account balances and the selected period&apos;s budgets.
+                Capacity is financial flexibility, not a spending plan.
+              </Typography>
+              <ReserveSettingsForm key={JSON.stringify([household.id, household.reserve_enabled ?? false, household.reserve_months ?? 12, [...reserveGroupIds].sort()])}
+                action={updateReserveSettings} householdId={household.id}
+                enabled={household.reserve_enabled ?? false} months={household.reserve_months ?? 12}
+                groups={recurringGroups.map(({ id, name }) => ({ id, name }))} selectedGroupIds={reserveGroupIds} />
+              {household.reserve_enabled ? (
+                !reserveSettingsValid ? (
+                  <Alert severity="warning" sx={{ mt: 2 }}>Choose available recurring spending groups to calculate your reserve.</Alert>
+                ) : !reserve.complete ? (
+                  <Alert severity="warning" sx={{ mt: 2 }}>Capacity is unavailable until all included accounts have current balances.</Alert>
+                ) : (
+                  <Box sx={{ mt: 2 }}>
+                    <TableContainer>
+                      <Table size="small" aria-label="protected reserve calculation">
+                        <TableBody>
+                          {[
+                            ['Checking', reserve.checkingCents],
+                            ['Savings', reserve.savingsCents],
+                            ['Credit card debt', -reserve.debtCents],
+                            ['Net liquid assets', reserve.liquidCents],
+                            [`Protected reserve (${household.reserve_months ?? 12} × ${formatCurrency(reserveMonthlyCents)})`, -reserve.reserveCents],
+                            ['Available capacity', reserve.capacityCents],
+                            ...(reserve.shortfallCents > 0 ? [['Reserve shortfall', reserve.shortfallCents] as [string, number]] : []),
+                          ].map(([label, amount]) => (
+                            <TableRow key={label}><TableCell>{label}</TableCell><TableCell align="right">{formatCurrency(amount as number)}</TableCell></TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableContainer>
+                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                      Planning period: {getMonthLabel(selectedMonth)} {selectedYear}. Current balance dates vary by account.
+                    </Typography>
+                    {reserve.included.map((account) => (
+                      <Typography key={account.id} variant="caption" display="block" color="text.secondary">
+                        {account.name}: {account.source === 'manual' ? 'manual balance' : account.last_balance_sync_at ? `synced ${new Date(account.last_balance_sync_at).toLocaleDateString()}` : 'balance date unavailable'}
+                      </Typography>
+                    ))}
+                    <Button component={Link} href="/accounts" size="small" sx={{ mt: 1 }}>Assign accounts</Button>
+                  </Box>
+                )
+              ) : null}
+            </Paper>
+            ) : null}
+            {(!section || section === 'budget') && household ? (
+              <PastIncomeCard supabase={supabase} householdId={household.id} year={selectedYear}
+                month={selectedMonth} categories={categories} categoryLayouts={categoryLayouts} />
             ) : null}
 
             {(!section || section === 'budget') ? (
@@ -570,7 +785,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                           </TableCell>
                           <TableCell sx={{ fontWeight: 700 }}>Group total</TableCell>
                           <TableCell align="right" sx={{ fontWeight: 700 }}>
-                            {formatCurrency(groupTotalCents)}
+                            {getPlanningBehavior(group) === 'recurring' ? formatCurrency(groupTotalCents) : '—'}
                           </TableCell>
                           <TableCell align="right" sx={{ fontWeight: 700 }}>
                             {group.target_percent === null ? '' : `Target ${group.target_percent}%`}
@@ -592,7 +807,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                               <TableCell />
                               <TableCell>{category.name}</TableCell>
                               <TableCell align="right">
-                                {formatCurrency(resolvedAmount.amount_cents)}
+                                {getPlanningBehavior(group) === 'recurring' ? formatCurrency(resolvedAmount.amount_cents) : '—'}
                               </TableCell>
                               <TableCell align="right">{getMonthLabel(resolvedAmount.effective_start_month)}</TableCell>
                               <TableCell align="right">
@@ -630,7 +845,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                 </Table>
               </TableContainer>
               <Box sx={{ display: 'flex', justifyContent: 'flex-end', mt: 2 }}>
-                <Chip label={`Budget Total ${formatCurrency(totalBudgetCents)}`} color="primary" />
+                <Chip label={`Recurring spending ${formatCurrency(totalBudgetCents)}`} color="primary" />
               </Box>
             </Paper>
             ) : null}
@@ -651,7 +866,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                 />
               </Box>
               <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                {recurringInputRows.length ? 'Regular bills and income used to calculate your monthly plan.' : 'No recurring inputs yet. Add your regular bills or income to start planning.'}
+                {ordinaryRecurringRows.length ? 'Regular bills and other inputs used to calculate monthly amounts.' : 'No recurring inputs yet. Add a regular bill or other recurring item.'}
               </Typography>
               <TableContainer>
                 <Table size="small" aria-label="recurring input constants">
@@ -660,7 +875,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                       <TableCell>Name</TableCell>
                       <TableCell>Group</TableCell>
                       <TableCell>Category</TableCell>
-                      <TableCell>Billing</TableCell>
+                      <TableCell>Frequency</TableCell>
                       <TableCell align="right">Effective From</TableCell>
                       <TableCell align="right">Bill Amount</TableCell>
                       <TableCell align="right">Monthly Planning</TableCell>
@@ -668,19 +883,20 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {recurringInputRows.map((value) => (
+                    {ordinaryRecurringRows.map((value) => (
                       <TableRow key={value.id}>
                         <TableCell>{value.name}</TableCell>
                         <TableCell>{value.groupName}</TableCell>
                         <TableCell>{value.categoryName}</TableCell>
                         <TableCell>
-                          {value.billing_frequency === 'yearly' ? 'Yearly' : 'Monthly'}
+                          {{ weekly: 'Weekly', biweekly: 'Biweekly', twice_monthly: 'Twice monthly', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[value.effective_billing_frequency]}
                         </TableCell>
-                        <TableCell align="right">{getMonthLabel(value.effective_start_month)}</TableCell>
-                        <TableCell align="right">{formatCurrency(value.effective_bill_amount_cents)}</TableCell>
-                        <TableCell align="right">{formatCurrency(value.calculated_amount_cents)}</TableCell>
+                        <TableCell align="right">{getMonthLabel(value.effective_start_month)}{value.effective_start_year !== null && value.effective_start_year !== selectedYear ? ` ${value.effective_start_year}` : ''}</TableCell>
+                        <TableCell align="right">{value.planning_role === 'variable_income' && !value.estimate_specified ? 'Not specified' : formatCurrency(value.effective_bill_amount_cents)}</TableCell>
+                        <TableCell align="right">{value.planning_role === 'variable_income' && !value.estimate_specified ? '—' : formatCurrency(value.calculated_amount_cents)}</TableCell>
                         <TableCell align="right">
                           <RecurringValueDialogButton
+                            key={JSON.stringify([value.id, value.effective_bill_amount_cents, value.effective_billing_frequency, value.planning_role, value.include_in_baseline, value.estimate_specified])}
                             mode="edit"
                             action={updateFixedRecurringValue}
                             deleteAction={deleteRecurringValue}

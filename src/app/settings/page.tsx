@@ -14,6 +14,7 @@ interface SettingsPageProps {
   searchParams?: Promise<{
     year?: string;
     month?: string;
+    scenario?: string;
     section?: string;
   }>;
 }
@@ -43,6 +44,7 @@ export default async function SettingsPage({ searchParams: searchParamsPromise }
     const params = new URLSearchParams({ section });
     if (searchParams?.year) params.set('year', searchParams.year);
     if (searchParams?.month) params.set('month', searchParams.month);
+    if (searchParams?.scenario) params.set('scenario', searchParams.scenario);
     return `/settings?${params.toString()}`;
   }
 

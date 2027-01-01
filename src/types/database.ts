@@ -11,6 +11,9 @@ export interface User {
 export interface Household {
   id: string;
   name: string;
+  reserve_enabled?: boolean;
+  reserve_months?: number;
+  reserve_group_ids?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -177,6 +180,7 @@ export interface Category {
   icon: string | null;
   parent_category_id: string | null;
   group_key: string | null;
+  planning_behavior?: 'recurring' | 'savings' | 'tracking' | 'income' | null;
   target_percent: number | null;
   is_group: boolean;
   default_monthly_budget_cents: number;
@@ -398,11 +402,14 @@ export interface RecurringValue {
   amount_cents: number;
   kind: 'fixed' | 'formula';
   formula_operator: 'sum' | 'negative_sum' | null;
-  billing_frequency: 'monthly' | 'yearly';
+  billing_frequency: RecurringFrequency;
   is_active: boolean;
   created_at: string;
   updated_at: string;
 }
+
+export type RecurringFrequency = 'weekly' | 'biweekly' | 'twice_monthly' | 'monthly' | 'quarterly' | 'yearly';
+export type RecurringPlanningRole = 'none' | 'regular_income' | 'variable_income' | 'savings';
 
 export interface RecurringValueDependency {
   recurring_value_id: string;
@@ -429,6 +436,10 @@ export interface RecurringValuePeriod {
   year: number;
   start_month: number;
   amount_cents: number;
+  billing_frequency?: RecurringFrequency | null;
+  planning_role?: RecurringPlanningRole;
+  include_in_baseline?: boolean;
+  estimate_specified?: boolean;
   notes: string | null;
   created_at: string;
   updated_at: string;
