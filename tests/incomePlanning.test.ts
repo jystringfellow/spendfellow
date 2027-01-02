@@ -29,6 +29,19 @@ test('income scenarios and savings use effective, annualized source amounts', ()
   assert.equal(getIncomePlanForMonth(values, periods, 2025, 12).regularSources, 0);
 });
 
+test('income plans omit ended intervals without changing later resumed months', () => {
+  const source = {
+    ...value('a'),
+    ended_intervals: [{ ended_month: '2026-12-01', resumed_month: '2027-03-01' }],
+  };
+  const periods = [period('a', 2026, 1, {
+    planning_role: 'regular_income', amount_cents: 5000, billing_frequency: 'monthly',
+  })];
+  assert.equal(getIncomePlanForMonth([source], periods, 2026, 11).regularCents, 5000);
+  assert.equal(getIncomePlanForMonth([source], periods, 2027, 2).regularCents, 0);
+  assert.equal(getIncomePlanForMonth([source], periods, 2027, 3).regularCents, 5000);
+});
+
 test('unspecified and explicitly zero variable estimates remain distinct', () => {
   const values = [value('missing'), value('zero')];
   const periods = [

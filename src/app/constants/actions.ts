@@ -12,7 +12,7 @@ import { createServiceSupabaseClient } from '@/lib/supabaseService';
 
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const RGB_COLOR_PATTERN = /^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/i;
-const RECURRING_FREQUENCIES = new Set(['weekly', 'biweekly', 'twice_monthly', 'monthly', 'quarterly', 'yearly']);
+const RECURRING_FREQUENCIES = new Set(['weekly', 'biweekly', 'twice_monthly', 'monthly', 'every_two_months', 'quarterly', 'semiannual', 'yearly']);
 const RECURRING_PLANNING_ROLES = new Set(['none', 'regular_income', 'variable_income', 'savings']);
 
 function getRecurringPlanningInput(formData: FormData) {
@@ -460,6 +460,7 @@ export async function updateFixedRecurringValue(formData: FormData) {
       year,
       start_month: startMonth,
       ...planningInput,
+      carry_forward: true,
     },
     { onConflict: 'household_id,recurring_value_id,year,start_month' }
   );
@@ -481,6 +482,27 @@ export async function deleteRecurringValue(formData: FormData) {
     .delete()
     .eq('id', recurringValueId)
     .eq('household_id', householdId);
+
+  if (error) {
+    throw new Error(error.code === '23503' ? 'This item has linked charges. End it instead of deleting it.' : error.message);
+  }
+
+  revalidateSettingsPaths();
+}
+
+/** Ends an item from the selected month, or resumes it; payment history is kept either way. */
+export async function setRecurringValueEnded(formData: FormData) {
+  const recurringValueId = getRequiredString(formData, 'recurringValueId');
+  const householdId = getRequiredString(formData, 'householdId');
+  const effectiveMonth = `${getRequiredYear(formData)}-${String(getRequiredMonth(formData)).padStart(2, '0')}-01`;
+  const supabase = await createServerSupabaseClient();
+
+  const { error } = await supabase.rpc('set_recurring_value_ended', {
+    target_household_id: householdId,
+    target_recurring_value_id: recurringValueId,
+    effective_month: effectiveMonth,
+    should_end: formData.get('ended') === 'true',
+  });
 
   if (error) {
     throw new Error(error.message);
@@ -747,6 +769,29 @@ export async function createCategory(formData: FormData) {
   revalidateSettingsPaths();
 }
 
+async function setIncomeReviewDismissed(formData: FormData, dismissed: boolean) {
+  const householdId = getRequiredString(formData, 'householdId');
+  const ids = [...new Set(formData.getAll('transactionId').filter((id): id is string => typeof id === 'string' && Boolean(id)))];
+  if (!ids.length) return;
+  await getCurrentUserId();
+  const supabase = await createServerSupabaseClient();
+  const household = await getCurrentHousehold(supabase);
+  if (household?.id !== householdId) throw new Error('Household not found');
+  const { error } = await supabase.rpc('set_income_review_dismissed', {
+    target_household_id: householdId, target_transaction_ids: ids, dismissed,
+  });
+  if (error) throw new Error(error.message);
+  revalidatePath('/settings');
+}
+
+export async function dismissIncomeDeposits(formData: FormData) {
+  await setIncomeReviewDismissed(formData, true);
+}
+
+export async function restoreIncomeDeposits(formData: FormData) {
+  await setIncomeReviewDismissed(formData, false);
+}
+
 export async function labelIncomeDeposits(formData: FormData) {
   const householdId = getRequiredString(formData, 'householdId');
   const sourceName = getOptionalString(formData, 'sourceName');
@@ -856,6 +901,7 @@ export async function createRecurringValue(formData: FormData) {
     year,
     start_month: startMonth,
     ...planningInput,
+    carry_forward: true,
   });
 
   if (periodError) {

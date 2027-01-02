@@ -13,7 +13,7 @@ The reusable application lives in this public repository. Each household should 
 - **Plaid and manual accounts**: Connect bank and credit-card accounts through Plaid or add accounts such as cash manually.
 - **Transaction workflow**: Sync or manually enter transactions, then filter, search, categorize, split, tag, and annotate them.
 - **Payments, transfers, and budget exclusions**: Link equal-and-opposite credit-card payments or post-tax internal bank transfers, or manually exclude non-budget transactions (such as payroll contributions, interest, or unmatched transfers) so they leave `Uncategorized` without distorting budget sheets.
-- **Monthly budgeting**: Organize categories into workbook-style groups, set effective monthly budgets, and maintain recurring values and formulas.
+- **Monthly budgeting**: Organize categories into workbook-style groups, set effective monthly budgets, and maintain recurring values and formulas. Link actual charges to recurring items (from the transaction editor) to keep payment history and see monthly and yearly costs without changing your actuals.
 - **Budget reports**: Review monthly budget-versus-actual results, yearly rollups, balances, cash flow, and uncategorized work.
 - **Amazon purchase imports**: Use an optional Tampermonkey userscript to import payment transactions and order-item details for more useful splits and refund review.
 - **Google Sheets budget import**: Preview and import supported budget workbook data into Spendfellow.

@@ -33,6 +33,7 @@ import type { BudgetTransactionGroup, Category, Tag } from '@/types/database';
 import TagAutocomplete from './TagAutocomplete';
 import BudgetGroupPicker from './BudgetGroupPicker';
 import IncomeSourceControl from './IncomeSourceControl';
+import RecurringLinkControl from './RecurringLinkControl';
 import CategoryPicker from './CategoryPicker';
 import CreditCardPaymentLinkButton from './CreditCardPaymentLinkButton';
 import FunMoneyAllocationButton from './FunMoneyAllocationButton';
@@ -743,6 +744,11 @@ export default function CategorizationModeButton({
 
               {currentTransaction.amount_cents < 0 && !currentTransaction.pending ? (
                 <IncomeSourceControl key={currentTransaction.id} transactionId={currentTransaction.id} />
+              ) : null}
+
+              {currentTransaction.amount_cents > 0 && !currentTransaction.pending ? (
+                <RecurringLinkControl key={`recurring:${currentTransaction.id}`} transactionId={currentTransaction.id}
+                  categoryId={draft.categoryId || undefined} />
               ) : null}
 
               {accounts && currentTransaction.source === 'manual' ? (

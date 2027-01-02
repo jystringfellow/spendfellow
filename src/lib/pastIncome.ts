@@ -29,6 +29,22 @@ export interface IncomeSourceTotal {
   totalCents: number;
 }
 
+export function getRecordedBankMonths(
+  transactions: { date: string; account_id: string; pending: boolean }[],
+  depositoryAccountIds: ReadonlySet<string>,
+  year: number
+): number[] {
+  const months = new Set<number>();
+  for (const transaction of transactions) {
+    if (transaction.pending || !depositoryAccountIds.has(transaction.account_id)) continue;
+    const match = /^(\d{4})-(\d{2})-\d{2}$/.exec(transaction.date);
+    if (!match || Number(match[1]) !== year) continue;
+    const month = Number(match[2]);
+    if (month >= 1 && month <= 12) months.add(month);
+  }
+  return [...months].sort((a, b) => a - b);
+}
+
 export function getIncomeCategoryIdsByMonth(
   categories: Category[], layouts: CategoryLayoutPeriod[], year: number
 ): Set<string>[] {
@@ -68,7 +84,8 @@ export function filterIncomeDeposits(
 }
 
 export function summarizePastIncome(
-  deposits: PastDeposit[], sourceByTransaction: Map<string, string>, needsCategory: boolean
+  deposits: PastDeposit[], sourceByTransaction: Map<string, string>, needsCategory: boolean,
+  dismissedIds: ReadonlySet<string> = new Set()
 ) {
   const totals = new Map<string, IncomeSourceTotal>();
   const groups = new Map<string, ReviewDepositGroup>();
@@ -83,6 +100,7 @@ export function summarizePastIncome(
       learned.set(key, (learned.get(key) ?? new Set()).add(sourceId));
       if (!needsCategory || deposit.category_id || deposit.has_splits) continue;
     }
+    if (dismissedIds.has(deposit.id)) continue;
     const group = groups.get(key) ?? {
       key, label: deposit.merchant_name || deposit.description, deposits: [], totalCents: 0,
       latestDate: deposit.date, suggestedSourceId: null,

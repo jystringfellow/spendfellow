@@ -1,12 +1,11 @@
-import { Box, Button, Checkbox, Paper, Table, TableBody, TableCell, TableContainer, TableHead, TableRow, TextField, Typography } from '@mui/material';
-import { labelIncomeDeposits } from '@/app/constants/actions';
-import { formatCurrency } from '@/lib/money';
+import { Box, Paper, Typography } from '@mui/material';
+import { dismissIncomeDeposits, labelIncomeDeposits, restoreIncomeDeposits } from '@/app/constants/actions';
+import IncomeReview from '@/components/settings/IncomeReview';
+import PastIncomeSummary from '@/components/settings/PastIncomeSummary';
 import { loadAllRows } from '@/lib/loadAllRows';
-import { filterIncomeDeposits, getIncomeCategoryIdsByMonth, summarizePastIncome, type DepositSplit, type PastDeposit } from '@/lib/pastIncome';
+import { filterIncomeDeposits, getIncomeCategoryIdsByMonth, getRecordedBankMonths, summarizePastIncome, type DepositSplit, type PastDeposit } from '@/lib/pastIncome';
 import type { createServerSupabaseClient } from '@/lib/supabaseServer';
 import type { Category, CategoryLayoutPeriod } from '@/types/database';
-
-const GROUP_LIMIT = 25;
 
 interface PastIncomeCardProps {
   supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>;
@@ -18,7 +17,7 @@ interface PastIncomeCardProps {
 }
 
 export default async function PastIncomeCard({ supabase, householdId, year, month, categories, categoryLayouts }: PastIncomeCardProps) {
-  const [deposits, accounts, sources, assignments] = await Promise.all([
+  const [deposits, accounts, sources, assignments, dismissals, activity] = await Promise.all([
     loadAllRows<PastDeposit>((from, to) => supabase.from('transactions_with_budget_status')
       .select('id, account_id, category_id, has_splits, date, amount_cents, merchant_name, description')
       .eq('household_id', householdId).eq('pending', false).eq('is_budget_excluded', false).lt('amount_cents', 0)
@@ -30,7 +29,25 @@ export default async function PastIncomeCard({ supabase, householdId, year, mont
     loadAllRows<{ transaction_id: string; income_source_id: string }>((from, to) => supabase
       .from('transaction_income_sources').select('transaction_id, income_source_id')
       .eq('household_id', householdId).order('transaction_id').range(from, to)),
+    loadAllRows<{ transaction_id: string }>((from, to) => supabase
+      .from('income_review_dismissals').select('transaction_id')
+      .eq('household_id', householdId).order('transaction_id').range(from, to)),
+    loadAllRows<{ date: string; account_id: string; pending: boolean }>((from, to) => supabase
+      .from('transactions').select('date, account_id, pending')
+      .eq('household_id', householdId).eq('pending', false)
+      .gte('date', `${year}-01-01`).lte('date', `${year}-12-31`).order('id').range(from, to)),
   ]);
+
+  const dismissedIds = new Set(dismissals.map((row) => row.transaction_id));
+  const dismissedDeposits: Pick<PastDeposit, 'id' | 'date' | 'amount_cents' | 'merchant_name' | 'description'>[] = [];
+  const ids = [...dismissedIds];
+  for (let index = 0; index < ids.length; index += 100) {
+    dismissedDeposits.push(...await loadAllRows<Pick<PastDeposit, 'id' | 'date' | 'amount_cents' | 'merchant_name' | 'description'>>(
+      (from, to) => supabase.from('transactions').select('id, date, amount_cents, merchant_name, description')
+        .eq('household_id', householdId).in('id', ids.slice(index, index + 100))
+        .gte('date', `${year}-01-01`).lte('date', `${year}-12-31`).order('date').order('id').range(from, to)));
+  }
+  dismissedDeposits.sort((a, b) => b.date.localeCompare(a.date) || a.id.localeCompare(b.id));
 
   const incomeByMonth = getIncomeCategoryIdsByMonth(categories, categoryLayouts, year);
   const incomeCategoryIds = new Set(incomeByMonth.flatMap((ids) => [...ids]));
@@ -42,15 +59,14 @@ export default async function PastIncomeCard({ supabase, householdId, year, mont
       .select('transaction_id, category_id, amount_cents')
       .in('transaction_id', splitIds.slice(index, index + 100)).order('id').range(from, to)));
   }
+  const bankAccountIds = new Set(accounts.filter((account) => account.type === 'depository').map((account) => account.id));
   const { totals, review } = summarizePastIncome(
     filterIncomeDeposits(deposits, incomeByMonth,
-      new Set(accounts.filter((account) => account.type === 'depository').map((account) => account.id)), splits),
+      bankAccountIds, splits),
     new Map(assignments.map((row) => [row.transaction_id, row.income_source_id])),
-    incomeCategories.length > 0);
-  const sourceNames = new Map(sources.map((source) => [source.id, source.name]));
-  const categoryNames = new Map(incomeCategories.map((category) => [category.id, category.name]));
+    incomeCategories.length > 0, dismissedIds);
+  const recordedMonths = getRecordedBankMonths(activity, bankAccountIds, year);
   const now = new Date();
-  const months = year < now.getFullYear() ? 12 : year === now.getFullYear() ? now.getMonth() + 1 : 1;
 
   return (
     <Paper sx={{ p: { xs: 2, sm: 3 } }}>
@@ -63,79 +79,11 @@ export default async function PastIncomeCard({ supabase, householdId, year, mont
           ))}
         </Box>
       </Box>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 1, mb: 2 }}>
-        Record who paid each deposit and what type of income it was. Your budgets stay the same. Imported spreadsheet entries are not listed.
-      </Typography>
-      {totals.length ? (
-        <TableContainer>
-          <Table size="small" aria-label="income by payer">
-            <TableHead><TableRow><TableCell>Paid by</TableCell><TableCell align="right">Deposits</TableCell><TableCell align="right">Total</TableCell><TableCell align="right">Average over {months} {months === 1 ? 'month' : 'months'}</TableCell></TableRow></TableHead>
-            <TableBody>
-              {totals.map((total) => (
-                <TableRow key={total.sourceId}>
-                  <TableCell>{sourceNames.get(total.sourceId)}</TableCell>
-                  <TableCell align="right">{total.count}</TableCell>
-                  <TableCell align="right">{formatCurrency(total.totalCents)}</TableCell>
-                  <TableCell align="right">{formatCurrency(Math.round(total.totalCents / months))}</TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </TableContainer>
-      ) : <Typography variant="body2">No payers recorded yet.</Typography>}
+      <PastIncomeSummary year={year} totals={totals} sources={sources} recordedMonths={recordedMonths} />
 
-      {review.length ? (
-        <>
-          <Typography variant="subtitle2" sx={{ mt: 3 }}>Deposits to review</Typography>
-          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
-            These are missing who paid or an income type. Uncheck any that differ, such as a bonus, and apply them separately. Leave anything that is not income alone. To change an existing choice, edit the transaction.
-          </Typography>
-          <datalist id="past-income-sources">
-            {sources.map((source) => <option key={source.id} value={source.name} />)}
-          </datalist>
-          {review.slice(0, GROUP_LIMIT).map((group) => (
-            <Box component="form" action={labelIncomeDeposits} key={`${group.key}:${group.deposits.length}`}
-              sx={{ py: 1.5, borderTop: 1, borderColor: 'divider' }}>
-              <input type="hidden" name="householdId" value={householdId} />
-              <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 1 }}>
-                <Box sx={{ flex: '1 1 220px', minWidth: 0 }}>
-                  <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>{group.label}</Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {group.deposits.length} {group.deposits.length === 1 ? 'deposit' : 'deposits'} · {formatCurrency(group.totalCents)} · latest {group.latestDate}
-                  </Typography>
-                </Box>
-                <TextField name="sourceName" label="Paid by" size="small"
-                  defaultValue={group.suggestedSourceId ? sourceNames.get(group.suggestedSourceId) : ''}
-                  slotProps={{ htmlInput: { list: 'past-income-sources', maxLength: 80, 'aria-label': `Paid by for ${group.label}` } }} />
-                {incomeCategories.length ? (
-                  <TextField select name="categoryId" label="Income type" size="small" defaultValue="" sx={{ minWidth: 160 }}
-                    slotProps={{ select: { native: true }, inputLabel: { shrink: true }, htmlInput: { 'aria-label': `Income type for ${group.label}` } }}>
-                    <option value="">Leave as is</option>
-                    {incomeCategories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}
-                  </TextField>
-                ) : null}
-                <Button type="submit" variant="outlined" size="small">Apply</Button>
-              </Box>
-              <Box component="details">
-                <Typography component="summary" variant="caption" sx={{ cursor: 'pointer' }}>Choose deposits</Typography>
-                {group.deposits.map((deposit) => (
-                  <Box component="label" key={deposit.id} sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-                    <Checkbox size="small" name="transactionId" value={deposit.id} defaultChecked />
-                    <Typography variant="body2">
-                      {deposit.date} · {formatCurrency(-deposit.amount_cents)} · {(deposit.sourceId && sourceNames.get(deposit.sourceId)) || 'Payer not set'} · {deposit.has_splits ? 'Split' : (deposit.category_id && categoryNames.get(deposit.category_id)) || 'Uncategorized'}
-                    </Typography>
-                  </Box>
-                ))}
-              </Box>
-            </Box>
-          ))}
-          {review.length > GROUP_LIMIT ? (
-            <Typography variant="body2" color="text.secondary">
-              Showing the {GROUP_LIMIT} largest of {review.length} groups. More appear as you finish these.
-            </Typography>
-          ) : null}
-        </>
-      ) : <Typography variant="body2" sx={{ mt: 2 }}>No {year} deposits need review.</Typography>}
+      <IncomeReview householdId={householdId} year={year} review={review} dismissedDeposits={dismissedDeposits}
+        sources={sources} incomeCategories={incomeCategories} labelAction={labelIncomeDeposits}
+        dismissAction={dismissIncomeDeposits} restoreAction={restoreIncomeDeposits} />
     </Paper>
   );
 }

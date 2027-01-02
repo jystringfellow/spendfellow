@@ -20,6 +20,7 @@ import type {
 } from '@/components/transactions/CreditCardPaymentLinkButton';
 import type { FunMoneyAllocationSummary } from '@/components/transactions/FunMoneyAllocationButton';
 import { getCurrentHousehold } from '@/lib/households';
+import { loadAllRows } from '@/lib/loadAllRows';
 import { matchAmazonPaymentsToTransactions } from '@/lib/amazonTransactionMatching';
 import {
   buildCategorySuggestions,
@@ -50,6 +51,7 @@ interface TransactionsPageProps {
   searchParams?: Promise<{
     accountId?: string;
     categoryId?: string;
+    incomeSourceId?: string;
     dir?: string;
     from?: string;
     page?: string;
@@ -167,10 +169,15 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
   const toDate = isIsoDate(searchParams?.to) ? searchParams?.to : '';
   const selectedAccountId = searchParams?.accountId ?? '';
   const selectedCategoryId = searchParams?.categoryId ?? '';
+  const incomeSources = household ? await loadAllRows<{ id: string; name: string }>((from, to) => supabase
+    .from('income_sources').select('id, name').eq('household_id', household.id)
+    .order('name').order('id').range(from, to)) : [];
+  const selectedIncomeSourceId = incomeSources.some((source) => source.id === searchParams?.incomeSourceId)
+    ? searchParams!.incomeSourceId! : '';
 
   let transactionsQuery = household
     ? supabase
-        .from('transactions_with_budget_status')
+        .from('transactions_with_payer')
         .select('*', { count: 'exact' })
         .eq('household_id', household.id)
     : null;
@@ -180,6 +187,9 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
   }
   if (transactionsQuery && selectedAccountId) {
     transactionsQuery = transactionsQuery.eq('account_id', selectedAccountId);
+  }
+  if (transactionsQuery && selectedIncomeSourceId) {
+    transactionsQuery = transactionsQuery.eq('income_source_id', selectedIncomeSourceId);
   }
   if (transactionsQuery && selectedCategoryId === 'uncategorized') {
     transactionsQuery = transactionsQuery
@@ -828,8 +838,8 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
               Showing {resultStart}–{resultEnd} of {totalTransactionCount} transactions.
             </Typography>
             <Box sx={{ mt: 2 }}><TransactionFilters
-              values={{ q: searchText, from: fromDate, to: toDate, accountId: selectedAccountId, categoryId: selectedCategoryId, sort: sortColumn, dir: sortDirection }}
-              accounts={accountOptions} categories={categories}
+              values={{ q: searchText, from: fromDate, to: toDate, accountId: selectedAccountId, categoryId: selectedCategoryId, incomeSourceId: selectedIncomeSourceId, sort: sortColumn, dir: sortDirection }}
+              accounts={accountOptions} categories={categories} incomeSources={incomeSources}
             /></Box>
           </Box>
           <Divider />
@@ -845,6 +855,7 @@ export default async function TransactionsPage({ searchParams: searchParamsPromi
                 tags={tags}
                 accounts={accountOptions}
                 budgetGroups={budgetGroups}
+                incomeSources={incomeSources}
               />
               <Stack direction="row" spacing={1} justifyContent="space-between" alignItems="center" sx={{ p: 2 }}>
                 <Button
