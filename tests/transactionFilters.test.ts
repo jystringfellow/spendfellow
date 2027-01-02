@@ -18,3 +18,10 @@ test('removing one filter keeps the remaining filters', () => {
   assert.equal(url.searchParams.get('categoryId'), 'uncategorized');
   assert.equal(transactionFilterHref({ categoryId: 'uncategorized', page: '3' }, { categoryId: null }), '/transactions');
 });
+
+test('payer filtering preserves other filters and resets pagination', () => {
+  const url = new URL(transactionFilterHref({ incomeSourceId: 'payer', from: '2026-01-01', page: '2' }, { categoryId: 'uncategorized' }), 'http://localhost');
+  assert.equal(url.searchParams.get('incomeSourceId'), 'payer');
+  assert.equal(url.searchParams.get('from'), '2026-01-01');
+  assert.equal(url.searchParams.has('page'), false);
+});

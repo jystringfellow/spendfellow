@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { startTransition, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Box,
@@ -67,9 +67,10 @@ interface RowActionsMenuProps {
   label: string;
   editDialog: DialogRenderer;
   deleteDialog?: DialogRenderer;
+  extraItem?: { label: string; onClick: () => void; disabled?: boolean };
 }
 
-function RowActionsMenu({ label, editDialog, deleteDialog }: RowActionsMenuProps) {
+function RowActionsMenu({ label, editDialog, deleteDialog, extraItem }: RowActionsMenuProps) {
   const [menuAnchor, setMenuAnchor] = useState<null | HTMLElement>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -93,6 +94,9 @@ function RowActionsMenu({ label, editDialog, deleteDialog }: RowActionsMenuProps
           <EditIcon fontSize="small" sx={{ mr: 1 }} />
           Edit
         </MenuItem>
+        {extraItem ? (
+          <MenuItem disabled={extraItem.disabled} onClick={() => { closeMenu(); extraItem.onClick(); }}>{extraItem.label}</MenuItem>
+        ) : null}
         {deleteDialog ? (
           <MenuItem
             onClick={() => {
@@ -324,7 +328,9 @@ interface RecurringValueDialogButtonProps {
   startMonth: number;
   categories: CategoryOption[];
   planning?: boolean;
-  value?: Pick<RecurringValue, 'id' | 'name' | 'category_id' | 'billing_frequency'> & {
+  endAction?: ServerAction;
+  ended?: boolean;
+  value?: Pick<RecurringValue, 'id' | 'name' | 'category_id' | 'billing_frequency' | 'ended_month' | 'ended_intervals'> & {
     effective_bill_amount_cents: number;
     effective_billing_frequency: RecurringFrequency;
     planning_role: RecurringPlanningRole;
@@ -343,6 +349,8 @@ export function RecurringValueDialogButton({
   categories,
   planning = false,
   value,
+  endAction,
+  ended = false,
 }: RecurringValueDialogButtonProps) {
   const [planningRole, setPlanningRole] = useState<RecurringPlanningRole>(value?.planning_role ?? 'none');
   const [frequency, setFrequency] = useState<RecurringFrequency>(value?.effective_billing_frequency ?? 'monthly');
@@ -395,7 +403,9 @@ export function RecurringValueDialogButton({
           <MenuItem value="biweekly" disabled={planningRole === 'variable_income'}>Biweekly</MenuItem>
           <MenuItem value="twice_monthly" disabled={planningRole === 'variable_income'}>Twice monthly</MenuItem>
           <MenuItem value="monthly" disabled={planningRole === 'variable_income'}>Monthly</MenuItem>
+          <MenuItem value="every_two_months" disabled={planningRole === 'variable_income'}>Every 2 months</MenuItem>
           <MenuItem value="quarterly" disabled={planningRole === 'variable_income'}>Quarterly</MenuItem>
+          <MenuItem value="semiannual" disabled={planningRole === 'variable_income'}>Every 6 months</MenuItem>
           <MenuItem value="yearly">Yearly</MenuItem>
         </TextField>
         <TextField
@@ -423,12 +433,30 @@ export function RecurringValueDialogButton({
     </Box>
   );
 
-  if (mode === 'edit' && value && deleteAction) {
+  if (mode === 'edit' && value) {
+    const effectiveDate = `${year}-${String(startMonth).padStart(2, '0')}-01`;
+    const earliestDate = ended ? value.ended_month : value.ended_intervals?.at(-1)?.resumed_month;
+    const tooEarly = Boolean(earliestDate && effectiveDate < earliestDate);
     return (
       <RowActionsMenu
         label={`Actions for ${value.name}`}
         editDialog={renderForm}
-        deleteDialog={(closeDialog) => (
+        extraItem={endAction ? {
+          label: tooEarly
+            ? `Select ${monthOptions.find((option) => option.value === Number(earliestDate!.slice(5, 7)))?.label} ${earliestDate!.slice(0, 4)} or later`
+            : `${ended ? 'Resume' : 'End'} from ${monthOptions.find((option) => option.value === startMonth)?.label} ${year}`,
+          disabled: tooEarly,
+          onClick: () => {
+            const data = new FormData();
+            data.set('householdId', householdId);
+            data.set('recurringValueId', value.id);
+            data.set('year', String(year));
+            data.set('startMonth', String(startMonth));
+            data.set('ended', String(!ended));
+            startTransition(async () => { await endAction(data); });
+          },
+        } : undefined}
+        deleteDialog={deleteAction ? (closeDialog) => (
           <DeleteConfirmationDialog
             action={deleteAction}
             closeDialog={closeDialog}
@@ -436,7 +464,7 @@ export function RecurringValueDialogButton({
             itemName={value.name}
             hiddenFields={{ householdId, recurringValueId: value.id }}
           />
-        )}
+        ) : undefined}
       />
     );
   }

@@ -4,6 +4,7 @@ export interface TransactionFilterValues {
   to?: string;
   accountId?: string;
   categoryId?: string;
+  incomeSourceId?: string;
   sort?: string;
   dir?: string;
   page?: string;

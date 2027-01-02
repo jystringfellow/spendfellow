@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { filterIncomeDeposits, summarizePastIncome, type PastDeposit } from '../src/lib/pastIncome';
+import { filterIncomeDeposits, getRecordedBankMonths, summarizePastIncome, type PastDeposit } from '../src/lib/pastIncome';
 
 function deposit(id: string, extra: Partial<PastDeposit> = {}): PastDeposit {
   return {
@@ -37,4 +37,29 @@ test('dated payroll deposits group together and stay listed until source and cat
   assert.equal(review.length, 1);
   assert.deepEqual(review[0].deposits.map((row) => row.id), ['2', '3']);
   assert.equal(review[0].suggestedSourceId, 'employer');
+});
+
+test('dismissal hides only selected review prompts without changing totals or other grouped deposits', () => {
+  const deposits = [deposit('1'), deposit('2'), deposit('3')];
+  const sources = new Map([['1', 'payer']]);
+  const { totals, review } = summarizePastIncome(deposits, sources, true, new Set(['1', '2']));
+  assert.deepEqual(totals, [{ sourceId: 'payer', count: 1, totalCents: 1000 }]);
+  assert.deepEqual(review[0].deposits.map((row) => row.id), ['3']);
+  assert.equal(review[0].suggestedSourceId, 'payer');
+  const restored = summarizePastIncome(deposits, sources, true, new Set(['1']));
+  assert.deepEqual(restored.review[0].deposits.map((row) => row.id), ['2', '3']);
+});
+
+test('recorded months reflect all posted bank activity, not just income or a particular payer', () => {
+  const activity = [
+    { date: '2026-01-02', account_id: 'checking', pending: false },
+    { date: '2026-01-15', account_id: 'savings', pending: false },
+    { date: '2026-03-01', account_id: 'checking', pending: false },
+    { date: '2026-04-01', account_id: 'card', pending: false },
+    { date: '2026-05-01', account_id: 'checking', pending: true },
+    { date: '2025-12-01', account_id: 'checking', pending: false },
+    { date: '2026-13-01', account_id: 'checking', pending: false },
+  ];
+  assert.deepEqual(getRecordedBankMonths(activity, new Set(['checking', 'savings']), 2026), [1, 3]);
+  assert.deepEqual(getRecordedBankMonths([], new Set(['checking']), 2026), []);
 });

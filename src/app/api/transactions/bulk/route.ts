@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentHousehold } from '@/lib/households';
 import { isBudgetExclusionReason } from '@/lib/transactionLedger';
+import { getIncomeSourceMatchKeys } from '@/lib/incomeSourceSuggestions';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
 import { createServiceSupabaseClient } from '@/lib/supabaseService';
 import type { TransactionBudgetExclusionReason } from '@/types/database';
@@ -20,6 +21,9 @@ interface BulkTransactionUpdatePayload {
   };
   budget_exclusion?: {
     reason: TransactionBudgetExclusionReason | null;
+  };
+  income_source?: {
+    name: string | null;
   };
 }
 
@@ -43,7 +47,7 @@ export async function PATCH(request: NextRequest) {
   if (transactionIds.length > 500) {
     return NextResponse.json({ error: 'Bulk edits are limited to 500 transactions at a time.' }, { status: 400 });
   }
-  if (!payload.category && !payload.tags && !payload.budget_group && !payload.budget_exclusion) {
+  if (!payload.category && !payload.tags && !payload.budget_group && !payload.budget_exclusion && !payload.income_source) {
     return NextResponse.json({ error: 'Choose at least one change to apply.' }, { status: 400 });
   }
 
@@ -65,7 +69,7 @@ export async function PATCH(request: NextRequest) {
   const serviceSupabase = createServiceSupabaseClient();
   const { data: transactionRows, error: transactionsError } = await serviceSupabase
     .from('transactions')
-    .select('id, pending')
+    .select('id, pending, amount_cents, merchant_name, description')
     .eq('household_id', household.id)
     .in('id', transactionIds);
 
@@ -74,6 +78,16 @@ export async function PATCH(request: NextRequest) {
   }
   if ((transactionRows ?? []).length !== transactionIds.length) {
     return NextResponse.json({ error: 'One or more selected transactions were not found.' }, { status: 404 });
+  }
+
+  if (payload.income_source) {
+    const name = payload.income_source.name;
+    if ((name !== null && typeof name !== 'string') || (typeof name === 'string' && name.trim().length > 80)) {
+      return NextResponse.json({ error: 'Enter a payer name of at most 80 characters.' }, { status: 400 });
+    }
+    if ((transactionRows ?? []).some((row) => row.pending || row.amount_cents >= 0)) {
+      return NextResponse.json({ error: 'Paid by can only be changed for posted deposits. Deselect pending transactions and expenses.' }, { status: 400 });
+    }
   }
 
   let normalizedCategoryId: string | null | undefined;
@@ -318,6 +332,18 @@ export async function PATCH(request: NextRequest) {
         );
       }
     }
+  }
+
+  if (payload.income_source) {
+    const { error } = await supabase.rpc('set_bulk_transaction_income_sources', {
+      target_household_id: household.id,
+      source_name: payload.income_source.name?.trim() || null,
+      assignments: (transactionRows ?? []).map((row) => ({
+        transaction_id: row.id,
+        match_keys: getIncomeSourceMatchKeys(row.merchant_name, row.description),
+      })),
+    });
+    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
   if (payload.category) {

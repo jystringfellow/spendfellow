@@ -39,6 +39,10 @@ before(async () => {
 beforeEach(() => {
   requests.length = 0; failSave = false;
   globalThis.fetch = async (url, options) => {
+    // The editor reads recurring links on open; only writes and other requests are asserted.
+    if (String(url).endsWith('/recurring-links') && !options?.method) {
+      return new Response(JSON.stringify({ excluded: true, links: [], lines: [] }));
+    }
     requests.push({ url: String(url), body: options?.body ? JSON.parse(String(options.body)) : {} });
     return new Response(JSON.stringify(failSave ? { error: 'Save failed. Try again.' } : { budget_group: null, tags: [] }), { status: failSave ? 500 : 200, headers: { 'Content-Type': 'application/json' } });
   };
@@ -63,6 +67,40 @@ test('multiple selection never opens the row editor; bulk edits include every se
   await testing.waitFor(() => assert.equal(requests.length, 1));
   assert.deepEqual(requests[0].body.transaction_ids, ['First', 'Second']);
   assert.equal(requests[0].url, '/api/transactions/bulk');
+});
+
+test('bulk edit assigns payer for selected posted deposits', async () => {
+  const { user } = renderTable([transaction('First', { amount_cents: -1200 }), transaction('Second', { amount_cents: -800 })]);
+  await user.click(testing.screen.getByRole('checkbox', { name: 'Select First' }));
+  await user.click(testing.screen.getByRole('checkbox', { name: 'Select Second' }));
+  await user.click(testing.screen.getByRole('button', { name: 'Bulk edit' }));
+  await user.click(testing.screen.getByLabelText('Change paid by'));
+  await user.type(testing.screen.getByLabelText('Paid by'), 'Reimbursement');
+  await user.click(testing.screen.getByRole('button', { name: 'Apply changes' }));
+  await testing.waitFor(() => assert.equal(requests.length, 1));
+  assert.deepEqual(requests[0].body.income_source, { name: 'Reimbursement' });
+  assert.deepEqual(requests[0].body.transaction_ids, ['First', 'Second']);
+});
+
+test('bulk edit clears payer when left blank', async () => {
+  const { user } = renderTable([transaction('First', { amount_cents: -1200 })]);
+  await user.click(testing.screen.getByRole('checkbox', { name: 'Select First' }));
+  await user.click(testing.screen.getByRole('button', { name: 'Bulk edit' }));
+  await user.click(testing.screen.getByLabelText('Change paid by'));
+  await user.click(testing.screen.getByRole('button', { name: 'Apply changes' }));
+  await testing.waitFor(() => assert.equal(requests.length, 1));
+  assert.deepEqual(requests[0].body.income_source, { name: null });
+});
+
+test('bulk payer change rejects a mixed selection before sending edits', async () => {
+  const { user } = renderTable([transaction('First', { amount_cents: -1200 }), transaction('Second')]);
+  await user.click(testing.screen.getByRole('checkbox', { name: 'Select First' }));
+  await user.click(testing.screen.getByRole('checkbox', { name: 'Select Second' }));
+  await user.click(testing.screen.getByRole('button', { name: 'Bulk edit' }));
+  await user.click(testing.screen.getByLabelText('Change paid by'));
+  await user.click(testing.screen.getByRole('button', { name: 'Apply changes' }));
+  assert.match(testing.screen.getByRole('alert').textContent!, /only be changed for posted deposits/);
+  assert.equal(requests.length, 0);
 });
 
 test('rows are read-only and clicking the merchant opens the editor; Save commits the draft', async () => {

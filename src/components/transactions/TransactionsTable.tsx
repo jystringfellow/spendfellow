@@ -23,6 +23,7 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  TextField,
   Typography,
 } from '@mui/material';
 import EditOutlinedIcon from '@mui/icons-material/EditOutlined';
@@ -57,6 +58,7 @@ import type {
 const INCLUDE_IN_BUDGET_VALUE = '__include_in_budget__';
 
 export interface EditableTransactionRow extends Transaction {
+  income_source_id?: string | null;
   transaction_splits?: { id: string; amount_cents: number; category_id: string | null; notes: string | null; tag_ids: string[] }[];
   accounts: {
     name: string;
@@ -113,6 +115,7 @@ interface TransactionsTableProps {
   tags: Pick<Tag, 'id' | 'name' | 'color'>[];
   accounts: ManualTransactionAccountOption[];
   budgetGroups: Pick<BudgetTransactionGroup, 'id' | 'name'>[];
+  incomeSources?: { id: string; name: string }[];
 }
 
 export default function TransactionsTable({
@@ -121,6 +124,7 @@ export default function TransactionsTable({
   tags,
   accounts,
   budgetGroups,
+  incomeSources = [],
 }: TransactionsTableProps) {
   const router = useRouter();
   const [tagOptions, setTagOptions] = useState(tags);
@@ -137,6 +141,8 @@ export default function TransactionsTable({
   const [bulkBudgetGroupId, setBulkBudgetGroupId] = useState('');
   const [bulkBudgetGroupName, setBulkBudgetGroupName] = useState('');
   const [applyBulkExclusion, setApplyBulkExclusion] = useState(false);
+  const [applyBulkPayer, setApplyBulkPayer] = useState(false);
+  const [bulkPayer, setBulkPayer] = useState('');
   const [bulkExclusionValue, setBulkExclusionValue] = useState<
     TransactionBudgetExclusionReason | typeof INCLUDE_IN_BUDGET_VALUE
   >('internal_transfer');
@@ -179,7 +185,7 @@ export default function TransactionsTable({
 
   function closeBulkEditor() {
     if (isBulkSaving) return;
-    if (applyBulkCategory || applyBulkTags || applyBulkBudgetGroup || applyBulkExclusion) setDiscardBulk(true);
+    if (applyBulkCategory || applyBulkTags || applyBulkBudgetGroup || applyBulkExclusion || applyBulkPayer) setDiscardBulk(true);
     else setBulkEditorOpen(false);
   }
 
@@ -189,12 +195,16 @@ export default function TransactionsTable({
       return;
     }
 
-    if (!applyBulkCategory && !applyBulkTags && !applyBulkBudgetGroup && !applyBulkExclusion) {
+    if (!applyBulkCategory && !applyBulkTags && !applyBulkBudgetGroup && !applyBulkExclusion && !applyBulkPayer) {
       setBulkError('Choose at least one property to update.');
       return;
     }
     if (applyBulkTags && bulkTagIds.length === 0) {
       setBulkError('Choose at least one tag.');
+      return;
+    }
+    if (applyBulkPayer && transactions.some((row) => selectedIds.has(row.id) && (row.pending || row.amount_cents >= 0))) {
+      setBulkError('Paid by can only be changed for posted deposits. Deselect pending transactions and expenses.');
       return;
     }
 
@@ -209,6 +219,7 @@ export default function TransactionsTable({
           transaction_ids: transactionIds,
           category: applyBulkCategory ? { category_id: bulkCategoryId || null } : undefined,
           tags: applyBulkTags ? { mode: bulkTagMode, tag_ids: bulkTagIds } : undefined,
+          income_source: applyBulkPayer ? { name: bulkPayer.trim() || null } : undefined,
           budget_group: applyBulkBudgetGroup
             ? {
                 group_id: bulkBudgetGroupId || null,
@@ -251,6 +262,8 @@ export default function TransactionsTable({
       setApplyBulkTags(false);
       setApplyBulkBudgetGroup(false);
       setApplyBulkExclusion(false);
+      setApplyBulkPayer(false);
+      setBulkPayer('');
       setBulkTagIds([]);
       setBulkBudgetGroupId('');
       setBulkBudgetGroupName('');
@@ -316,6 +329,24 @@ export default function TransactionsTable({
               />
               <Typography variant="caption" color="text.secondary">
                 Split transactions cannot have their category changed in bulk.
+              </Typography>
+            </Box>
+
+            <Divider />
+
+            <Box>
+              <FormControlLabel
+                control={<Checkbox checked={applyBulkPayer} onChange={(event) => setApplyBulkPayer(event.target.checked)} />}
+                label="Change paid by"
+              />
+              <TextField fullWidth size="small" label="Paid by" value={bulkPayer}
+                onChange={(event) => setBulkPayer(event.target.value)} disabled={!applyBulkPayer || isBulkSaving}
+                slotProps={{ htmlInput: { list: 'bulk-payer-options', maxLength: 80 } }} />
+              <datalist id="bulk-payer-options">
+                {incomeSources.map((source) => <option key={source.id} value={source.name} />)}
+              </datalist>
+              <Typography variant="caption" color="text.secondary">
+                Posted deposits only. Leave blank to remove the payer from selected deposits.
               </Typography>
             </Box>
 
@@ -481,6 +512,9 @@ export default function TransactionsTable({
                   <Stack direction="row" spacing={0.5} flexWrap="wrap" useFlexGap sx={{ mt: 0.5 }}>
                     {transaction.pending ? <Chip size="small" label="Pending" variant="outlined" /> : null}
                     {transaction.source === 'manual' ? <Chip size="small" label="Manual" variant="outlined" /> : null}
+                    {transaction.income_source_id && incomeSources.find((source) => source.id === transaction.income_source_id) ? (
+                      <Chip size="small" label={`Paid by: ${incomeSources.find((source) => source.id === transaction.income_source_id)!.name}`} variant="outlined" />
+                    ) : null}
                     {transaction.credit_card_payment_link ? (
                       <Chip size="small" color="secondary" label="CC payment" variant="outlined" />
                     ) : transaction.internal_transfer_link ? (
@@ -539,8 +573,8 @@ export default function TransactionsTable({
         <DialogActions>
           <Button onClick={() => setDiscardBulk(false)}>Keep editing</Button>
           <Button color="error" onClick={() => {
-            setDiscardBulk(false); setBulkEditorOpen(false); setApplyBulkCategory(false); setApplyBulkTags(false); setApplyBulkBudgetGroup(false); setApplyBulkExclusion(false);
-            setBulkCategoryId(''); setBulkTagIds([]); setBulkBudgetGroupId(''); setBulkBudgetGroupName(''); setBulkExclusionValue('internal_transfer');
+            setDiscardBulk(false); setBulkEditorOpen(false); setApplyBulkCategory(false); setApplyBulkTags(false); setApplyBulkBudgetGroup(false); setApplyBulkExclusion(false); setApplyBulkPayer(false);
+            setBulkCategoryId(''); setBulkTagIds([]); setBulkBudgetGroupId(''); setBulkBudgetGroupName(''); setBulkExclusionValue('internal_transfer'); setBulkPayer('');
           }}>Discard changes</Button>
         </DialogActions>
       </Dialog>

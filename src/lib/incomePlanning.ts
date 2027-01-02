@@ -1,4 +1,4 @@
-import { getAnnualFrequency, resolveRecurringValueAmount } from '@/lib/constantPeriods';
+import { getAnnualFrequency, isRecurringValueEnded, resolveRecurringValueAmount } from '@/lib/constantPeriods';
 import type { RecurringValue, RecurringValuePeriod } from '@/types/database';
 
 export type IncomeScenario = 'baseline' | 'regular' | 'projected';
@@ -26,7 +26,8 @@ export function getIncomePlanForMonth(
     baselineSources: 0, regularSources: 0, variableSources: 0, savingsSources: 0,
     unspecifiedVariableSources: 0,
   };
-  values.filter((value) => value.is_active && value.kind === 'fixed').forEach((value) => {
+  values.filter((value) => value.is_active && value.kind === 'fixed' &&
+    !isRecurringValueEnded(value, year, month)).forEach((value) => {
     const resolved = resolveRecurringValueAmount(value.id, value.amount_cents, periods, year, month);
     const period = resolved.period;
     if (!period || !period.planning_role || period.planning_role === 'none') return;

@@ -404,11 +404,26 @@ export interface RecurringValue {
   formula_operator: 'sum' | 'negative_sum' | null;
   billing_frequency: RecurringFrequency;
   is_active: boolean;
+  ended_month?: string | null;
+  ended_intervals?: { ended_month: string; resumed_month: string }[];
   created_at: string;
   updated_at: string;
 }
 
-export type RecurringFrequency = 'weekly' | 'biweekly' | 'twice_monthly' | 'monthly' | 'quarterly' | 'yearly';
+export type RecurringFrequency = 'weekly' | 'biweekly' | 'twice_monthly' | 'monthly' | 'every_two_months' | 'quarterly' | 'semiannual' | 'yearly';
+
+export interface RecurringChargeLink {
+  id: string;
+  household_id: string;
+  transaction_id: string;
+  recurring_value_id: string;
+  category_id: string | null;
+  was_split: boolean;
+  amount_cents: number;
+  coverage_start: string;
+  coverage_months: number;
+  created_at: string;
+}
 export type RecurringPlanningRole = 'none' | 'regular_income' | 'variable_income' | 'savings';
 
 export interface RecurringValueDependency {
@@ -437,6 +452,7 @@ export interface RecurringValuePeriod {
   start_month: number;
   amount_cents: number;
   billing_frequency?: RecurringFrequency | null;
+  carry_forward?: boolean;
   planning_role?: RecurringPlanningRole;
   include_in_baseline?: boolean;
   estimate_specified?: boolean;

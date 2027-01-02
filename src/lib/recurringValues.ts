@@ -1,4 +1,4 @@
-import { getMonthlyPlanningAmountCents, resolveRecurringValueAmount } from './constantPeriods';
+import { getMonthlyPlanningAmountCents, isRecurringValueEnded, resolveRecurringValueAmount } from './constantPeriods';
 import type { RecurringFrequency, RecurringPlanningRole, RecurringValue, RecurringValueDependency, RecurringValuePeriod } from '@/types/database';
 
 interface EffectiveRecurringValue extends RecurringValue {
@@ -54,10 +54,9 @@ export function resolveRecurringValues(
       ...value,
       amount_cents: resolvedAmount.amount_cents,
       effective_bill_amount_cents: resolvedAmount.amount_cents,
-      effective_fixed_amount_cents: getMonthlyPlanningAmountCents(
-        resolvedAmount.amount_cents,
-        frequency
-      ),
+      effective_fixed_amount_cents: isRecurringValueEnded(value, year, month)
+        ? 0
+        : getMonthlyPlanningAmountCents(resolvedAmount.amount_cents, frequency),
       effective_start_month: resolvedAmount.effective_start_month,
       effective_start_year: resolvedAmount.period?.year ?? null,
       effective_billing_frequency: frequency,

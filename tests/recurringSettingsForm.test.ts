@@ -40,3 +40,28 @@ test('variable income submits a blank annual estimate without a category', async
   assert.ok(submitted);
   assert.equal(submitted.get('amount'), '');
 });
+
+test('resume uses the selected month and prevents resuming before the end', async () => {
+  let submitted: FormData | undefined;
+  const props = {
+    mode: 'edit' as const, action: async () => {}, endAction: async (data: FormData) => { submitted = data; },
+    householdId: 'household', year: 2027, startMonth: 3, categories: [], ended: true,
+    value: {
+      id: 'item', name: 'Example', category_id: null, billing_frequency: 'monthly' as const,
+      effective_bill_amount_cents: 1000, effective_billing_frequency: 'monthly' as const,
+      planning_role: 'none' as const, include_in_baseline: false, estimate_specified: true,
+      ended_month: '2027-02-01',
+    },
+  };
+  const user = userEvent.setup();
+  const { rerender } = testing.render(createElement(RecurringValueDialogButton, props));
+  await user.click(testing.screen.getByRole('button', { name: 'Actions for Example' }));
+  await user.click(testing.screen.getByRole('menuitem', { name: 'Resume from Mar 2027' }));
+  await testing.waitFor(() => assert.ok(submitted));
+  assert.equal(submitted?.get('startMonth'), '3');
+  assert.equal(submitted?.get('ended'), 'false');
+
+  rerender(createElement(RecurringValueDialogButton, { ...props, startMonth: 1 }));
+  await user.click(testing.screen.getByRole('button', { name: 'Actions for Example' }));
+  assert.equal(testing.screen.getByRole('menuitem', { name: 'Select Feb 2027 or later' }).getAttribute('aria-disabled'), 'true');
+});

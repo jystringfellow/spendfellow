@@ -10,15 +10,17 @@ interface Props {
   values: TransactionFilterValues;
   accounts: { id: string; name: string }[];
   categories: { id: string; name: string }[];
+  incomeSources: { id: string; name: string }[];
 }
 
-export default function TransactionFilters({ values, accounts, categories }: Props) {
+export default function TransactionFilters({ values, accounts, categories, incomeSources }: Props) {
   const router = useRouter();
   const chips: { key: keyof TransactionFilterValues; label: string }[] = [
     ...(values.q ? [{ key: 'q' as const, label: `Search: ${values.q}` }] : []),
     ...(values.from ? [{ key: 'from' as const, label: `From: ${values.from}` }] : []),
     ...(values.to ? [{ key: 'to' as const, label: `To: ${values.to}` }] : []),
     ...(values.accountId ? [{ key: 'accountId' as const, label: `Account: ${accounts.find((account) => account.id === values.accountId)?.name ?? 'Selected account'}` }] : []),
+    ...(values.incomeSourceId ? [{ key: 'incomeSourceId' as const, label: `Paid by: ${incomeSources.find((source) => source.id === values.incomeSourceId)?.name ?? 'Selected payer'}` }] : []),
     ...(values.categoryId
       ? [
           {
@@ -51,7 +53,7 @@ export default function TransactionFilters({ values, accounts, categories }: Pro
             <TextField fullWidth size="small" name="q" label="Search transactions" placeholder="Merchant or description" defaultValue={values.q ?? ''} />
             <Button type="submit" variant="outlined" startIcon={<SearchIcon />}>Search</Button>
           </Stack>
-          <Box component="details" open={Boolean(values.from || values.to || values.accountId || (values.categoryId && values.categoryId !== 'uncategorized' && values.categoryId !== 'excluded') || (values.sort && values.sort !== 'date') || values.dir === 'asc')}>
+          <Box component="details" open={Boolean(values.from || values.to || values.accountId || values.incomeSourceId || (values.categoryId && values.categoryId !== 'uncategorized' && values.categoryId !== 'excluded') || (values.sort && values.sort !== 'date') || values.dir === 'asc')}>
             <Typography component="summary" variant="body2" sx={{ cursor: 'pointer', color: 'text.secondary', py: 0.5 }}>Filters and sorting</Typography>
             <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr', md: 'repeat(3, minmax(0, 1fr))' }, gap: 1.5, mt: 2 }}>
               <TextField size="small" name="from" label="From" type="date" defaultValue={values.from ?? ''} InputLabelProps={{ shrink: true }} />
@@ -64,6 +66,10 @@ export default function TransactionFilters({ values, accounts, categories }: Pro
                 <MenuItem value="uncategorized">Uncategorized</MenuItem>
                 <MenuItem value="excluded">Excluded from budget</MenuItem>
                 {categories.map((category) => <MenuItem key={category.id} value={category.id}>{category.name}</MenuItem>)}
+              </TextField>
+              <TextField size="small" select name="incomeSourceId" label="Paid by" defaultValue={values.incomeSourceId ?? ''}>
+                <MenuItem value="">All payers</MenuItem>
+                {incomeSources.map((source) => <MenuItem key={source.id} value={source.id}>{source.name}</MenuItem>)}
               </TextField>
               <TextField size="small" select name="sort" label="Sort by" defaultValue={values.sort ?? 'date'}>
                 <MenuItem value="date">Date</MenuItem><MenuItem value="amount_cents">Amount</MenuItem><MenuItem value="merchant_name">Merchant</MenuItem><MenuItem value="description">Description</MenuItem>

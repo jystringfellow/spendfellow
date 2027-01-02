@@ -23,11 +23,15 @@ import { getAnnualGroupBudgetCents, getPlanningBehavior, getReservePlanning } fr
 import { getIncomePlanForMonth, hasScenarioIncome, scenarioIncomeCents, type IncomeScenario } from '@/lib/incomePlanning';
 import {
   clampMonth,
+  getAnnualFrequency,
+  isRecurringValueEnded,
   monthOptions,
   resolveCategoryBudgetAmount,
 } from '@/lib/constantPeriods';
 import { createServerSupabaseClient } from '@/lib/supabaseServer';
 import { loadAllRows } from '@/lib/loadAllRows';
+import { loadRecurringHistory, type RecurringHistoryEntry } from '@/lib/recurringHistory';
+import { formatCoverage } from '@/lib/recurringCharges';
 import { hasSupabaseEnv } from '@/lib/supabaseEnv';
 import { getCurrentHousehold } from '@/lib/households';
 import { formatFormulaDescription, resolveRecurringValues } from '@/lib/recurringValues';
@@ -64,6 +68,7 @@ import {
   deleteRecurringValue,
   deleteTag,
   seedWorkbookConstants,
+  setRecurringValueEnded,
   updateCategoryGroupTarget,
   updateCategorySettings,
   updateReserveSettings,
@@ -72,7 +77,7 @@ import {
   updateTag,
 } from '@/app/constants/actions';
 import type { ReactNode } from 'react';
-import ReserveSettingsForm from '@/components/settings/ReserveSettingsForm';
+import ReserveOverview from '@/components/settings/ReserveOverview';
 import PastIncomeCard from '@/components/settings/PastIncomeCard';
 
 interface RecurringValueRow extends ResolvedRecurringValue {
@@ -307,6 +312,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
   const dependencies = (dependencyData ?? []) as RecurringValueDependency[];
   const categoryPeriods = (categoryPeriodData ?? []) as CategoryBudgetPeriod[];
   const recurringPeriods = (recurringPeriodData ?? []) as RecurringValuePeriod[];
+  const recurringHistory = household ? await loadRecurringHistory(supabase, household.id) : new Map();
   const tags = (tagData ?? []) as Tag[];
   const accounts = (accountData ?? []) as Account[];
   const groups = effectiveCategories.filter((category) => category.is_group);
@@ -338,6 +344,13 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
   const recurringInputRows = recurringRows.filter((value) => value.kind === 'fixed');
   const ordinaryRecurringRows = recurringInputRows.filter((value) => value.planning_role === 'none');
   const recurringFormulaRows = recurringRows.filter((value) => value.kind === 'formula');
+  // Recurring commitments are part of their category budget, not an addition to it.
+  const committedByCategory = ordinaryRecurringRows.reduce((totals, value) => {
+    if (value.category_id && value.calculated_amount_cents > 0) {
+      totals.set(value.category_id, (totals.get(value.category_id) ?? 0) + value.calculated_amount_cents);
+    }
+    return totals;
+  }, new Map<string, number>());
   const monthlyPlan = getIncomePlanForMonth(recurringValues, recurringPeriods, selectedYear, selectedMonth);
   const annualPlans = Array.from({ length: 12 }, (_, index) =>
     getIncomePlanForMonth(recurringValues, recurringPeriods, selectedYear, index + 1));
@@ -528,7 +541,7 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                         <TableCell>{value.name}</TableCell>
                         <TableCell align="right">{formatCurrency(value.calculated_amount_cents)} / month</TableCell>
                         <TableCell align="right"><RecurringValueDialogButton planning mode="edit" action={updateFixedRecurringValue}
-                          deleteAction={deleteRecurringValue} householdId={household.id} year={selectedYear}
+                          deleteAction={recurringHistory.has(value.id) ? undefined : deleteRecurringValue} householdId={household.id} year={selectedYear}
                           startMonth={selectedMonth} categories={childCategories} value={value}
                           key={JSON.stringify([value.id, value.effective_bill_amount_cents, value.effective_billing_frequency, value.planning_role])} /></TableCell>
                       </TableRow>
@@ -617,53 +630,11 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
             ) : null}
 
             {(!section || section === 'budget') && household ? (
-            <Paper sx={{ p: { xs: 2, sm: 3 } }}>
-              <Typography variant="h6" component="h2" gutterBottom>Protected Reserve &amp; Capacity</Typography>
-              <Typography variant="body2" color="text.secondary" sx={{ mb: 2 }}>
-                Optional planning calculation using current account balances and the selected period&apos;s budgets.
-                Capacity is financial flexibility, not a spending plan.
-              </Typography>
-              <ReserveSettingsForm key={JSON.stringify([household.id, household.reserve_enabled ?? false, household.reserve_months ?? 12, [...reserveGroupIds].sort()])}
-                action={updateReserveSettings} householdId={household.id}
-                enabled={household.reserve_enabled ?? false} months={household.reserve_months ?? 12}
-                groups={recurringGroups.map(({ id, name }) => ({ id, name }))} selectedGroupIds={reserveGroupIds} />
-              {household.reserve_enabled ? (
-                !reserveSettingsValid ? (
-                  <Alert severity="warning" sx={{ mt: 2 }}>Choose available recurring spending groups to calculate your reserve.</Alert>
-                ) : !reserve.complete ? (
-                  <Alert severity="warning" sx={{ mt: 2 }}>Capacity is unavailable until all included accounts have current balances.</Alert>
-                ) : (
-                  <Box sx={{ mt: 2 }}>
-                    <TableContainer>
-                      <Table size="small" aria-label="protected reserve calculation">
-                        <TableBody>
-                          {[
-                            ['Checking', reserve.checkingCents],
-                            ['Savings', reserve.savingsCents],
-                            ['Credit card debt', -reserve.debtCents],
-                            ['Net liquid assets', reserve.liquidCents],
-                            [`Protected reserve (${household.reserve_months ?? 12} × ${formatCurrency(reserveMonthlyCents)})`, -reserve.reserveCents],
-                            ['Available capacity', reserve.capacityCents],
-                            ...(reserve.shortfallCents > 0 ? [['Reserve shortfall', reserve.shortfallCents] as [string, number]] : []),
-                          ].map(([label, amount]) => (
-                            <TableRow key={label}><TableCell>{label}</TableCell><TableCell align="right">{formatCurrency(amount as number)}</TableCell></TableRow>
-                          ))}
-                        </TableBody>
-                      </Table>
-                    </TableContainer>
-                    <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
-                      Planning period: {getMonthLabel(selectedMonth)} {selectedYear}. Current balance dates vary by account.
-                    </Typography>
-                    {reserve.included.map((account) => (
-                      <Typography key={account.id} variant="caption" display="block" color="text.secondary">
-                        {account.name}: {account.source === 'manual' ? 'manual balance' : account.last_balance_sync_at ? `synced ${new Date(account.last_balance_sync_at).toLocaleDateString()}` : 'balance date unavailable'}
-                      </Typography>
-                    ))}
-                    <Button component={Link} href="/accounts" size="small" sx={{ mt: 1 }}>Assign accounts</Button>
-                  </Box>
-                )
-              ) : null}
-            </Paper>
+            <ReserveOverview action={updateReserveSettings} householdId={household.id}
+              enabled={household.reserve_enabled ?? false} months={household.reserve_months ?? 12}
+              groups={recurringGroups.map(({ id, name }) => ({ id, name }))} selectedGroupIds={reserveGroupIds}
+              settingsValid={reserveSettingsValid} monthlyCents={reserveMonthlyCents}
+              periodLabel={`${getMonthLabel(selectedMonth)} ${selectedYear}`} reserve={reserve} now={now} />
             ) : null}
             {(!section || section === 'budget') && household ? (
               <PastIncomeCard supabase={supabase} householdId={household.id} year={selectedYear}
@@ -808,6 +779,14 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                               <TableCell>{category.name}</TableCell>
                               <TableCell align="right">
                                 {getPlanningBehavior(group) === 'recurring' ? formatCurrency(resolvedAmount.amount_cents) : '—'}
+                                {getPlanningBehavior(group) === 'recurring' && committedByCategory.has(category.id) ? (
+                                  <Typography variant="caption" component="div" color={
+                                    committedByCategory.get(category.id)! > resolvedAmount.amount_cents ? 'warning.main' : 'text.secondary'
+                                  }>
+                                    {formatCurrency(committedByCategory.get(category.id)!)} recurring
+                                    {committedByCategory.get(category.id)! > resolvedAmount.amount_cents ? ' · more than budgeted' : ''}
+                                  </Typography>
+                                ) : null}
                               </TableCell>
                               <TableCell align="right">{getMonthLabel(resolvedAmount.effective_start_month)}</TableCell>
                               <TableCell align="right">
@@ -879,27 +858,51 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                       <TableCell align="right">Effective From</TableCell>
                       <TableCell align="right">Bill Amount</TableCell>
                       <TableCell align="right">Monthly Planning</TableCell>
+                      <TableCell align="right">Yearly</TableCell>
                       <TableCell align="right">Action</TableCell>
                     </TableRow>
                   </TableHead>
                   <TableBody>
-                    {ordinaryRecurringRows.map((value) => (
+                    {ordinaryRecurringRows.map((value) => {
+                      const history = recurringHistory.get(value.id) ?? [];
+                      const ended = isRecurringValueEnded(value, selectedYear, selectedMonth);
+                      return (
                       <TableRow key={value.id}>
-                        <TableCell>{value.name}</TableCell>
+                        <TableCell>
+                          {value.name}
+                          {value.ended_month ? (
+                            <Typography variant="caption" component="div" color="text.secondary">
+                              Ended from {getMonthLabel(Number(value.ended_month.slice(5, 7)))} {value.ended_month.slice(0, 4)}
+                            </Typography>
+                          ) : null}
+                          {history.length ? (
+                            <Typography variant="caption" component="div" color="text.secondary">
+                              Last paid {formatCurrency(history[0].amount_cents)} on {history[0].date} · covers {formatCoverage(history[0].coverage_start, history[0].coverage_months)}
+                            </Typography>
+                          ) : null}
+                          {history.flatMap((entry: RecurringHistoryEntry) => entry.notes.map((note) => (
+                            <Typography key={`${entry.id}:${note}`} variant="caption" component="div" color="warning.main">
+                              Review {entry.label} ({entry.date}): {note}
+                            </Typography>
+                          )))}
+                        </TableCell>
                         <TableCell>{value.groupName}</TableCell>
                         <TableCell>{value.categoryName}</TableCell>
                         <TableCell>
-                          {{ weekly: 'Weekly', biweekly: 'Biweekly', twice_monthly: 'Twice monthly', monthly: 'Monthly', quarterly: 'Quarterly', yearly: 'Yearly' }[value.effective_billing_frequency]}
+                          {{ weekly: 'Weekly', biweekly: 'Biweekly', twice_monthly: 'Twice monthly', monthly: 'Monthly', every_two_months: 'Every 2 months', quarterly: 'Quarterly', semiannual: 'Every 6 months', yearly: 'Yearly' }[value.effective_billing_frequency]}
                         </TableCell>
                         <TableCell align="right">{getMonthLabel(value.effective_start_month)}{value.effective_start_year !== null && value.effective_start_year !== selectedYear ? ` ${value.effective_start_year}` : ''}</TableCell>
                         <TableCell align="right">{value.planning_role === 'variable_income' && !value.estimate_specified ? 'Not specified' : formatCurrency(value.effective_bill_amount_cents)}</TableCell>
                         <TableCell align="right">{value.planning_role === 'variable_income' && !value.estimate_specified ? '—' : formatCurrency(value.calculated_amount_cents)}</TableCell>
+                        <TableCell align="right">{ended ? formatCurrency(0) : formatCurrency(value.effective_bill_amount_cents * getAnnualFrequency(value.effective_billing_frequency))}</TableCell>
                         <TableCell align="right">
                           <RecurringValueDialogButton
                             key={JSON.stringify([value.id, value.effective_bill_amount_cents, value.effective_billing_frequency, value.planning_role, value.include_in_baseline, value.estimate_specified])}
                             mode="edit"
                             action={updateFixedRecurringValue}
-                            deleteAction={deleteRecurringValue}
+                            deleteAction={history.length ? undefined : deleteRecurringValue}
+                            endAction={setRecurringValueEnded}
+                            ended={Boolean(value.ended_month)}
                             householdId={household?.id ?? ''}
                             year={selectedYear}
                             startMonth={selectedMonth}
@@ -908,7 +911,8 @@ export async function BudgetSettingsContent({ searchParams, embedded = false, tr
                           />
                         </TableCell>
                       </TableRow>
-                    ))}
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </TableContainer>
